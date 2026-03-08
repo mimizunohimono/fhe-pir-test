@@ -1,0 +1,7 @@
+caltech101/*
+faiss/*
+logs/*
+pkl/*
+query/*
+*.pkl
+*.faiss

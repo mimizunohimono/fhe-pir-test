@@ -1,0 +1,12 @@
+torch
+torchvision
+transformers
+ftfy
+faiss-cpu
+Pillow
+tqdm
+numpy
+scipy
+umap-learn
+scikit-learn
+tenseal
