@@ -35,7 +35,40 @@ from PIL import Image
 OUTPUT_FAISS = "faiss/"
 OUTPUT_PKL = "pkl/"
 
+# TenSEAL CKKS defaults
+DEFAULT_POLY_MOD_DEGREE = 8192
+DEFAULT_COEFF_MOD_BIT_SIZES = [60, 40, 40, 60]
+
 DEBUG_MODE = False
+
+
+def _load_clip_model(device: str = "cpu"):
+	"""Load CLIP model and processor."""
+	model_name = "openai/clip-vit-base-patch32"
+	model = CLIPModel.from_pretrained(model_name)
+	processor = CLIPProcessor.from_pretrained(model_name, use_fast=True)
+	model.to(device)
+	model.eval()
+	return model, processor
+
+
+def _normalize_vectors(vectors: np.ndarray) -> np.ndarray:
+	"""L2-normalize row-wise vectors."""
+	norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+	return vectors / (norms + 1e-10)
+
+
+def _create_ckks_context(
+	poly_mod_degree: int = DEFAULT_POLY_MOD_DEGREE,
+	coeff_mod_bit_sizes: List[int] = DEFAULT_COEFF_MOD_BIT_SIZES,
+) -> ts.Context:
+	"""Create and return a TenSEAL CKKS context."""
+	ctx = ts.context(ts.SCHEME_TYPE.CKKS, poly_mod_degree, coeff_mod_bit_sizes)
+	ctx.global_scale = 2 ** 45
+	ctx.generate_galois_keys()
+	ctx.generate_relin_keys()
+	return ctx
+
 def build_index(
 	root: str,
 	index_path: str,
@@ -47,6 +80,7 @@ def build_index(
 	umap_path: str = "caltech_umap_3d.npy",
 	umap_dim: Optional[int] = None,
 	n_clusters: Optional[int] = None,
+	max_cluster_size: Optional[int] = None,
 	cluster_meta_path: str = "pkl/caltech_cluster_meta.pkl",
 	umap_model_path: str = "pkl/caltech_umap_model.pkl",
 ) -> None:
@@ -64,6 +98,7 @@ def build_index(
 	- umap_path: Path for 3D UMAP coordinates.
 	- umap_dim: Dimensionality for UMAP clustering.
 	- n_clusters: Number of clusters.
+	- max_cluster_size: If set, split clusters larger than this size into smaller clusters.
 	- cluster_meta_path: Path for cluster metadata.
 	- umap_model_path: Path for UMAP model.
 
@@ -77,18 +112,18 @@ def build_index(
 	- Builds and saves FAISS index.
 	"""
 	print(f"Loading Caltech-101 dataset into {root} (download if needed)")
-	dataset = Caltech101(root=root, download=True)
+	if not os.path.exists(root):
+		os.makedirs(root)
+		dataset = Caltech101(root=root, download=True)
+	else:
+		dataset = Caltech101(root=root, download=False)
 	total = len(dataset)
 	if subset is not None:
 		total = min(total, int(subset))
 	print(f"Using {total} images")
 
-	model_name = "openai/clip-vit-base-patch32"
-	print(f"Loading CLIP model {model_name} on {device}...")
-	model = CLIPModel.from_pretrained(model_name)
-	processor = CLIPProcessor.from_pretrained(model_name, use_fast=True)
-	model.to(device)
-	model.eval()
+	print(f"Loading CLIP model on {device}...")
+	model, processor = _load_clip_model(device)
 
 	features_list: List[np.ndarray] = []
 	metadata: List[Dict] = []
@@ -118,9 +153,8 @@ def build_index(
 			if len(batch_imgs) >= batch_size:
 				inputs = processor(images=batch_imgs, return_tensors="pt")
 				pixel_values = inputs["pixel_values"].to(device)
-				feats = model.get_image_features(pixel_values=pixel_values).cpu().numpy()
-				norms = np.linalg.norm(feats, axis=1, keepdims=True)
-				feats = feats / (norms + 1e-10)
+				feats = model.get_image_features(pixel_values=pixel_values).cpu().numpy().astype(np.float32)
+				feats = _normalize_vectors(feats)
 				features_list.append(feats.astype(np.float32))
 				metadata.extend(batch_meta)
 				batch_imgs = []
@@ -131,8 +165,7 @@ def build_index(
 			inputs = processor(images=batch_imgs, return_tensors="pt")
 			pixel_values = inputs["pixel_values"].to(device)
 			feats = model.get_image_features(pixel_values=pixel_values).cpu().numpy().astype(np.float32)
-			norms = np.linalg.norm(feats, axis=1, keepdims=True)
-			feats = feats / (norms + 1e-10)
+			feats = _normalize_vectors(feats)
 			features_list.append(feats)
 			metadata.extend(batch_meta)
 
@@ -156,46 +189,93 @@ def build_index(
 			pickle.dump(umapper_full, f)
 		print(f"Saved UMAP model to {umap_model_path}")
 
-		if n_clusters is not None and n_clusters > 0:
-			print(f"Clustering into {n_clusters} clusters (KMeans)...")
-			kmeans = KMeans(n_clusters=n_clusters, random_state=42)
-			labels = kmeans.fit_predict(umap_embeddings)
-			centroids = kmeans.cluster_centers_
+	if (umap_dim is not None) and (n_clusters is not None and n_clusters > 0):
+		print(f"Clustering into {n_clusters} clusters (KMeans)...")
+		kmeans = KMeans(n_clusters=n_clusters, random_state=42)
+		labels = kmeans.fit_predict(umap_embeddings)
 
-			cluster_index_files = {}
-			cluster_indices = {}
-			representatives = {}
-			for c in range(n_clusters):
-				inds = np.where(labels == c)[0].tolist()
-				cluster_indices[c] = inds
-				if not inds:
-					cluster_index_files[c] = None
-					representatives[c] = None
+		# Recursively split clusters that exceed max_cluster_size
+		def _split_large_cluster(indices: List[int], next_cluster_id: int):
+			"""Split a cluster into smaller clusters if it exceeds max_cluster_size.
+
+			Returns:
+			- list of (cluster_id, indices) tuples for the final clusters
+			- next available cluster id
+			"""
+			if max_cluster_size is None or len(indices) <= max_cluster_size:
+				return [(next_cluster_id, indices)], next_cluster_id + 1
+
+			# Determine how many subclusters are needed to satisfy the size constraint
+			n_sub = int(np.ceil(len(indices) / max_cluster_size))
+			# Ensure we do not ask KMeans for more clusters than points
+			n_sub = max(2, min(n_sub, len(indices)))
+			km = KMeans(n_clusters=n_sub, random_state=42)
+			sub_labels = km.fit_predict(umap_embeddings[indices])
+
+			clusters = []
+			for sub_id in range(n_sub):
+				sub_inds = [indices[i] for i, l in enumerate(sub_labels) if l == sub_id]
+				if not sub_inds:
 					continue
-				subvecs = vectors[inds]
-				sub_index = faiss.IndexFlatIP(dim)
-				sub_index.add(subvecs.astype(np.float32))
-				cluster_file = OUTPUT_FAISS + f"{os.path.splitext(index_path)[0]}.cluster{c}.faiss"
-				faiss.write_index(sub_index, cluster_file)
-				cluster_index_files[c] = cluster_file
+				# Recursively split if still too large
+				sub_clusters, next_cluster_id = _split_large_cluster(sub_inds, next_cluster_id)
+				clusters.extend(sub_clusters)
+			return clusters, next_cluster_id
 
-				cent = centroids[c]
-				cluster_umap = umap_embeddings[inds]
+		# Build raw clusters from the initial KMeans result
+		raw_clusters: Dict[int, List[int]] = {}
+		for idx, c in enumerate(labels):
+			raw_clusters.setdefault(int(c), []).append(idx)
+
+		cluster_index_files = {}
+		cluster_indices: Dict[int, List[int]] = {}
+		representatives: Dict[int, Optional[int]] = {}
+		centroids: List[List[float]] = []
+		labels_out: List[int] = [-1] * len(labels)
+
+		next_cluster_id = 0
+		for base_c, inds in raw_clusters.items():
+			split_clusters, next_cluster_id = _split_large_cluster(inds, next_cluster_id)
+			for cid, cid_inds in split_clusters:
+				# Compute centroid in UMAP space and select representative
+				cluster_umap = umap_embeddings[cid_inds]
+				cent = np.mean(cluster_umap, axis=0)
 				dists = np.linalg.norm(cluster_umap - cent, axis=1)
 				rep_local = int(np.argmin(dists))
-				rep_global = inds[rep_local]
-				representatives[c] = int(rep_global)
+				rep_global = cid_inds[rep_local]
 
-			cluster_meta = {
-				"labels": labels.tolist(),
-				"centroids": centroids.tolist(),
-				"cluster_indices": cluster_indices,
-				"cluster_index_files": cluster_index_files,
-				"representatives": representatives,
-			}
-			with open(cluster_meta_path, "wb") as f:
-				pickle.dump(cluster_meta, f)
-			print(f"Saved cluster metadata to {cluster_meta_path}")
+				centroids.append(cent.tolist())
+				cluster_indices[cid] = cid_inds
+				representatives[cid] = int(rep_global)
+
+				# Save labels for later use/inspection
+				for i in cid_inds:
+					labels_out[i] = cid
+
+				# Write per-cluster FAISS index
+				subvecs = vectors[cid_inds]
+				sub_index = faiss.IndexFlatIP(dim)
+				sub_index.add(subvecs.astype(np.float32))
+				cluster_file = OUTPUT_FAISS + f"{os.path.splitext(index_path)[0]}.cluster{cid}.faiss"
+				faiss.write_index(sub_index, cluster_file)
+				cluster_index_files[cid] = cluster_file
+
+		cluster_meta = {
+			"labels": labels_out,
+			"centroids": centroids,
+			"cluster_indices": cluster_indices,
+			"cluster_index_files": cluster_index_files,
+			"representatives": representatives,
+		}
+		# Log cluster sizes for visibility
+		total_clusters = len(cluster_indices)
+		print(f"Built {total_clusters} clusters")
+		print("Cluster sizes (cluster_id: size):")
+		for cid, inds in sorted(cluster_indices.items()):
+			print(f"  {cid}: {len(inds)}")
+		with open(cluster_meta_path, "wb") as f:
+			pickle.dump(cluster_meta, f)
+		print(f"Saved cluster metadata to {cluster_meta_path}")
 
 	print("Creating FAISS IndexFlatIP (inner-product on normalized vectors)...")
 	index = faiss.IndexFlatIP(dim)
@@ -232,7 +312,7 @@ def query_index(
 	- k: Number of top results to return.
 	- device: Device for model ('cpu' or 'cuda').
 	- use_encryption: Whether to use TenSEAL encryption.
-	- cluster_search_method: Cluster search method ('tiptoe' or 'sum').
+	- cluster_search_method: Cluster search method ('tiptoe' or 'average').
 	- cluster_meta_path: Path to cluster metadata.
 	- umap_model_path: Path to UMAP model.
 	- ckks_debug: Debug flag for CKKS.
@@ -252,12 +332,8 @@ def query_index(
 	if not os.path.exists(meta_path):
 		raise FileNotFoundError(f"Meta file not found: {meta_path}")
 
-	model_name = "openai/clip-vit-base-patch32"
-	print(f"Loading CLIP model {model_name} on {device}...")
-	model = CLIPModel.from_pretrained(model_name)
-	processor = CLIPProcessor.from_pretrained(model_name, use_fast=True)
-	model.to(device)
-	model.eval()
+	print(f"Loading CLIP model on {device}...")
+	model, processor = _load_clip_model(device)
 
 	print(f"Loading index from {index_path}...")
 	index = faiss.read_index(index_path)
@@ -282,10 +358,9 @@ def query_index(
 	input_ids = inputs["input_ids"].to(device)
 	with torch.no_grad():
 		feat = model.get_text_features(input_ids=input_ids)
-	feat = feat.cpu().numpy().astype(np.float32)
-	feat = feat / (np.linalg.norm(feat, axis=1, keepdims=True) + 1e-10)
+	feat = _normalize_vectors(feat.cpu().numpy().astype(np.float32))
 
-	cluster_top_k = 5  # Number of top clusters to select
+	cluster_top_k = 1  # Number of top clusters to select
 	selected_clusters = None
 	selected_cluster_indices = None
 	idx_to_cluster = {}
@@ -312,40 +387,48 @@ def query_index(
 		print(f"Cluster selection time: {cluster_end - cluster_start:.6f} seconds")
 		print(f"Selected clusters {selected_clusters} with {len(selected_cluster_indices)} total members")
 
-	elif cluster_search_method == "sum":
+	elif cluster_search_method == "average":
 		# CKKS context for encrypted cluster selection
-		poly_mod_degree = 8192
-		coeff_mod_bit_sizes = [60, 40, 40, 60]
-		ctx = ts.context(ts.SCHEME_TYPE.CKKS, poly_mod_degree, coeff_mod_bit_sizes)
-		ctx.global_scale = 2 ** 45
-		ctx.generate_galois_keys()
-		ctx.generate_relin_keys()
+		ctx = _create_ckks_context()
 		enc_q = ts.ckks_vector(ctx, feat[0])
 		
-		
 		# 1. Encrypted query dot products and cluster averages computation (time measurement)
-		cluster_enc_sums = {}
+		cluster_enc_aves = {}
 		cluster_encdot_list = {}
 		dot_start = time.perf_counter()
 		for c, inds in cluster_meta["cluster_indices"].items():
-			enc_sum = 0
-			enc_dot_list = []
+			if c % 100 == 0:
+				print(f"Processing cluster {c} ...")
+			# Build a matrix of cluster vectors (shape: dim x n)
+			mat = []
 			for i in inds:
 				v = np.empty((index.d,), dtype="float32")
 				index.reconstruct(i, v)
-				enc_dot = enc_q.dot(v.tolist())
-				enc_sum += enc_dot
-				enc_dot_list.append(enc_dot)
-			enc_avg = enc_sum * (1.0/len(inds))
-			cluster_enc_sums[c] = enc_avg
-			cluster_encdot_list[c] = enc_dot_list
+				mat.append(v)
+
+			if len(mat) == 0:
+				# Empty cluster
+				cluster_enc_aves[c] = 0
+				cluster_encdot_list[c] = None
+				continue
+
+			mat = np.vstack(mat).T  # shape: (dim, n)
+			enc_mat = enc_q.matmul(mat.tolist())
+
+			# Compute encrypted average dot product for this cluster
+			# (average over encrypted vector elements, then scale)
+			# ones = [1.0] * len(inds)
+			# enc_ave = enc_mat.dot(ones) * (1.0 / len(inds))
+			enc_ave = enc_mat.sum() * (1.0 / len(inds))
+			cluster_enc_aves[c] = enc_ave
+			cluster_encdot_list[c] = enc_mat
 		dot_end = time.perf_counter()
 		print(f"Encrypted dot products and averages computation time: {dot_end - dot_start:.6f} seconds")
 		
 		# 2. Decryption of the computed ciphertexts (time measurement)
 		dec_start = time.perf_counter()
-		cluster_sums = {}
-		for c, enc_avg in cluster_enc_sums.items():
+		cluster_averages = {}
+		for c, enc_avg in cluster_enc_aves.items():
 			try:
 				dec_avg = enc_avg.decrypt()
 			except Exception:
@@ -354,15 +437,15 @@ def query_index(
 				val = float(dec_avg[0]) / 2  # CKKS scaling
 			else:
 				val = float(dec_avg) / 2
-			cluster_sums[c] = val
+			cluster_averages[c] = val
 		dec_end = time.perf_counter()
 		print(f"Decryption time: {dec_end - dec_start:.6f} seconds")
 		
-		# Select top clusters by encrypted sum
-		top_k = min(cluster_top_k, len(cluster_sums))
-		sorted_clusters = sorted(cluster_sums.items(), key=lambda x: x[1], reverse=True)
+		# Select top clusters by encrypted average
+		top_k = min(cluster_top_k, len(cluster_averages))
+		sorted_clusters = sorted(cluster_averages.items(), key=lambda x: x[1], reverse=True)
 		selected_clusters = [c for c, _ in sorted_clusters[:top_k]]
-		# Combine indices and encrypted dot products from all Top5 clusters
+		# Combine indices and encrypted dot products from all Top-k clusters
 		selected_cluster_indices = []
 		selected_cluster_encdot_list = []
 		for c in selected_clusters:
@@ -370,8 +453,9 @@ def query_index(
 			for idx in cluster_inds:
 				selected_cluster_indices.append(idx)
 				idx_to_cluster[idx] = c
-			enc_dot_list = cluster_encdot_list.get(c, [])
-			selected_cluster_encdot_list.extend(enc_dot_list)
+			enc_dot_mat = cluster_encdot_list.get(c)
+			if enc_dot_mat is not None:
+				selected_cluster_encdot_list.append(enc_dot_mat)
 		print(f"Selected clusters {selected_clusters} (scores: {[round(v, 4) for c, v in sorted_clusters[:top_k]]}) with {len(selected_cluster_indices)} total members")
 
 	if use_encryption:
@@ -382,6 +466,38 @@ def query_index(
 		return _perform_plaintext_search(
 			feat, index, metadata, k, selected_clusters, selected_cluster_indices, idx_to_cluster, cluster_search_method, cluster_meta
 		)
+
+
+def _encrypted_matmul_chunked(ctx: ts.Context, slots: int, plain_vec: List[float], matrix: List[List[float]]) -> np.ndarray:
+	"""Chunked matmul for TenSEAL CKKS.
+
+	TenSEAL disables matmul on chunked vectors, so if the input vector is longer
+	than the number of slots, we split into chunks that fit into a single
+	ciphertext and average the results.
+
+	Args:
+		ctx: TenSEAL context.
+		slots: Number of slots available in a single ciphertext.
+		plain_vec: Plaintext vector (length = number of rows of matrix).
+		matrix: Plaintext matrix as list of rows.
+
+	Returns:
+		A numpy array of length = number of columns in the matrix.
+	"""
+	n_cols = len(matrix[0]) if matrix else 0
+	result = np.zeros(n_cols, dtype=np.float32)
+
+	for start in range(0, len(plain_vec), slots):
+		end = min(start + slots, len(plain_vec))
+		block_vec = plain_vec[start:end]
+		block_mat = matrix[start:end]
+		enc_block = ts.ckks_vector(ctx, block_vec)
+		enc_res = enc_block.matmul(block_mat)
+		dec = np.array(enc_res.decrypt(), dtype=np.float32) / 2
+		result += dec
+
+	return result
+
 
 def _perform_encrypted_search(
 	feat: np.ndarray,
@@ -423,12 +539,13 @@ def _perform_encrypted_search(
 	"""
 	print("Creating TenSEAL CKKS context and encrypting query vector...")
 	start = time.perf_counter()
-	poly_mod_degree = 8192
-	coeff_mod_bit_sizes = [60, 40, 40, 60]
-	ctx = ts.context(ts.SCHEME_TYPE.CKKS, poly_mod_degree, coeff_mod_bit_sizes)
-	ctx.global_scale = 2 ** 45
-	ctx.generate_galois_keys()
-	ctx.generate_relin_keys()
+	# poly_mod_degree = 8192
+	# coeff_mod_bit_sizes = [60, 40, 40, 60]
+	# ctx = ts.context(ts.SCHEME_TYPE.CKKS, poly_mod_degree, coeff_mod_bit_sizes)
+	# ctx.global_scale = 2 ** 45
+	# ctx.generate_galois_keys()
+	# ctx.generate_relin_keys()
+	ctx = _create_ckks_context()
 	enc_start = time.perf_counter()
 	enc_q = ts.ckks_vector(ctx, feat[0])
 	enc_end = time.perf_counter()
@@ -443,58 +560,114 @@ def _perform_encrypted_search(
 	
 	if cluster_search_method == "no":
 
+		# Build a matrix of all index vectors and compute encrypted dot products via matmul.
+		# TenSEAL expects a matrix with shape (dim, n).
 		iter_indices = list(range(index.ntotal))
-		## Compute encrypted dot products for all vectors in the index
-		dot_start = time.perf_counter()
-		enc_dot_list = []
-		for idx_count, i in enumerate(iter_indices):
-			if idx_count % 100 == 0 and idx_count > 0:
-				print(f"Processed {idx_count} vectors")
+		mat = []
+		for i in iter_indices:
 			try:
 				v = index.reconstruct(i)
 			except Exception:
 				v = np.empty((index.d,), dtype="float32")
 				index.reconstruct(i, v)
-			enc_dot = enc_q.dot(v.tolist())
-			enc_dot_list.append(enc_dot)
-		dot_end = time.perf_counter()
-		print(f"Computed encrypted dot products in {dot_end - dot_start:.6f} seconds")
+			mat.append(v)
+
+		if len(mat) == 0:
+			enc_dot_list = []
+		else:
+			mat = np.vstack(mat).T
+			dot_start = time.perf_counter()
+			enc_dot_list = enc_q.matmul(mat.tolist())
+			dot_end = time.perf_counter()
+			print(f"Computed encrypted dot products (matmul) in {dot_end - dot_start:.6f} seconds")
 		selected_cluster_indices = iter_indices
-	elif cluster_search_method == "sum":
+	elif cluster_search_method == "average":
 		enc_dot_list = selected_cluster_encdot_list
 	elif cluster_search_method == "tiptoe":
-		iter_indices = selected_cluster_indices
-		dot_start = time.perf_counter()
-		enc_dot_list = []
-		for idx_count, i in enumerate(iter_indices):
-			if idx_count % 100 == 0 and idx_count > 0:
-				print(f"Processed {idx_count} vectors")
-			try:
-				v = index.reconstruct(i)
-			except Exception:
-				v = np.empty((index.d,), dtype="float32")
-				index.reconstruct(i, v)
-			enc_dot = enc_q.dot(v.tolist())
-			enc_dot_list.append(enc_dot)
-		dot_end = time.perf_counter()
-		print(f"Computed encrypted dot products in {dot_end - dot_start:.6f} seconds")
+		# Build a matrix W from ALL clusters, then mask to a single selected cluster.
+		# This lets us compute encrypted dot-products for any selected cluster without
+		# rebuilding W.
+		all_clusters = list(cluster_meta["cluster_indices"].keys())
+		cluster_to_block = {c: i for i, c in enumerate(all_clusters)}
+		cluster_vecs = []
+		cluster_globals = []
+		dim = index.d
+
+		max_cluster_size = 0
+		for c in all_clusters:
+			inds = cluster_meta["cluster_indices"].get(c, [])
+			vecs = []
+			for idx in inds:
+				try:
+					v = index.reconstruct(idx)
+				except Exception:
+					v = np.empty((dim,), dtype="float32")
+					index.reconstruct(idx, v)
+				vecs.append(v)
+			cluster_vecs.append(vecs)
+			cluster_globals.append(inds)
+			max_cluster_size = max(max_cluster_size, len(vecs))
+
+		# Build W: each row corresponds to a (cluster, dim) pair; each column corresponds to a position within the cluster
+		W: List[List[float]] = []
+		for vecs in cluster_vecs:
+			for d in range(dim):
+				row = []
+				for i in range(max_cluster_size):
+					if i < len(vecs):
+						row.append(float(vecs[i][d]))
+					else:
+						row.append(0.0)
+				W.append(row)
+		print(f"Constructed padded matrix W with shape ({len(W)}, {len(W[0])}) for matmul")
+
+		# For each selected cluster k, mask the query to the k-th block of W.
+		# We then compute the matmul in chunks to avoid hitting the CKKS slot limit.
+		slots = poly_mod_degree // 2
+		for c in selected_clusters:
+			k_idx = cluster_to_block[c]
+			mask = [0.0] * (len(all_clusters) * dim)
+			head = k_idx * dim
+			mask[head : head + dim] = feat[0].tolist()
+
+			dot_start = time.perf_counter()
+			dec = _encrypted_matmul_chunked(ctx, slots, mask, W)
+			dot_end = time.perf_counter()
+			print(f"Computed encrypted dot products for cluster {c} (chunked matmul) in {dot_end - dot_start:.6f} seconds")
+
+			# Decrypted scores (one score per position in the cluster)
+			for row, global_idx in enumerate(cluster_globals[k_idx]):
+				scores.append((float(dec[row]), global_idx))
+
+		# We already decrypted the scores for tiptoe clustering.
+		enc_dot_list = None
 
 	# Scoring
-	dec_start = time.perf_counter()
-	print(f"length of enc_dot_list: {len(enc_dot_list)}")
-	for i, enc_dot in zip(selected_cluster_indices, enc_dot_list):
-		try:
-			dec = enc_dot.decrypt()
-		except Exception:
-			dec = ctx.decrypt(enc_dot)
-		## Divide by 2 to account for inner-product scaling in CKKS
-		if isinstance(dec, (list, tuple, np.ndarray)):
-			val_raw = float(dec[0] / 2)
+	if cluster_search_method != "tiptoe":
+		dec_start = time.perf_counter()
+		# Handle both per-item CKKS vectors (list) and a single CKKSVector from matmul
+		if hasattr(enc_dot_list, "decrypt") and not isinstance(enc_dot_list, list):
+			# Matmul result: decrypt once to get all scores
+			dec_array = np.array(enc_dot_list.decrypt(), dtype=np.float32) / 2
+			print(f"Decrypted {len(dec_array)} scores (matmul) in {time.perf_counter() - dec_start:.6f} seconds")
+			for i, val_raw in zip(selected_cluster_indices, dec_array):
+				scores.append((float(val_raw), i))
 		else:
-			val_raw = float(dec / 2)
-		scores.append((val_raw, i))
-	dec_end = time.perf_counter()
-	print(f"Decrypted {len(enc_dot_list)} scores in {dec_end - dec_start:.6f} seconds")   
+			print(f"length of enc_dot_list: {len(enc_dot_list)}")
+			for i, enc_dot in zip(selected_cluster_indices, enc_dot_list):
+				try:
+					dec = enc_dot.decrypt()
+				except Exception:
+					dec = ctx.decrypt(enc_dot)
+				## Divide by 2 to account for inner-product scaling in CKKS
+				if isinstance(dec, (list, tuple, np.ndarray)):
+					val_raw = float(dec[0] / 2)
+				else:
+					val_raw = float(dec / 2)
+				scores.append((val_raw, i))
+		dec_end = time.perf_counter()
+		print(f"Total decrypted scores in {dec_end - dec_start:.6f} seconds")   
+	# Tiptoe already decrypted scores in the block above
 	scores.sort(key=lambda x: x[0], reverse=True)
 	topk = scores[:k]
 	results = []
@@ -518,7 +691,6 @@ def _perform_encrypted_search(
 	for r in results:
 		print(r)
 	return results
-
 
 def _perform_plaintext_search(
 	feat: np.ndarray,
@@ -644,9 +816,10 @@ def main() -> None:
 
 	parser.add_argument("--umap-dim", type=int, default=None)
 	parser.add_argument("--n-clusters", type=int, default=None)
+	parser.add_argument("--max-cluster-size", type=int, default=None, help="If set, recursively split clusters so no cluster has more than this many items")
 	parser.add_argument("--umap-model-path", default="caltech_umap_model.pkl")
 	parser.add_argument("--cluster-meta-path", default="caltech_cluster_meta.pkl")
-	parser.add_argument("--cluster-search", default="no", choices=["no","tiptoe", "sum"], help="Cluster search method: 'tiptoe' for UMAP distance, 'sum' for average dot product sum")
+	parser.add_argument("--cluster-search", default="no", choices=["no","tiptoe", "average"], help="Cluster search method: 'tiptoe' for UMAP distance, 'average' for average dot product average")
 	parser.add_argument("--ckks-debug", action="store_true")
 
 	args = parser.parse_args()
@@ -661,6 +834,7 @@ def main() -> None:
 			device=args.device,
 			umap_dim=args.umap_dim,
 			n_clusters=args.n_clusters,
+			max_cluster_size=args.max_cluster_size,
 			cluster_meta_path=args.cluster_meta_path,
 			umap_model_path=args.umap_model_path,
 		)
