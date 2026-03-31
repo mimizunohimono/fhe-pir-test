@@ -20,6 +20,7 @@ import pickle
 import time
 from typing import Dict, List, Optional
 
+from functorch import dim
 from tqdm import tqdm
 
 import numpy as np
@@ -38,6 +39,8 @@ OUTPUT_PKL = "pkl/"
 # TenSEAL CKKS defaults
 DEFAULT_POLY_MOD_DEGREE = 8192
 DEFAULT_COEFF_MOD_BIT_SIZES = [60, 40, 40, 60]
+DEFAULT_TOP_CLUSTER = 1
+DEFAULT_TOP_K = 3
 
 DEBUG_MODE = False
 
@@ -360,7 +363,7 @@ def query_index(
 		feat = model.get_text_features(input_ids=input_ids)
 	feat = _normalize_vectors(feat.cpu().numpy().astype(np.float32))
 
-	cluster_top_k = 1  # Number of top clusters to select
+	cluster_top_k = DEFAULT_TOP_CLUSTER  # Number of top clusters to select
 	selected_clusters = None
 	selected_cluster_indices = None
 	idx_to_cluster = {}
@@ -493,8 +496,8 @@ def _encrypted_matmul_chunked(ctx: ts.Context, slots: int, plain_vec: List[float
 		block_mat = matrix[start:end]
 		enc_block = ts.ckks_vector(ctx, block_vec)
 		enc_res = enc_block.matmul(block_mat)
-		dec = np.array(enc_res.decrypt(), dtype=np.float32) / 2
-		result += dec
+		dec = enc_res.decrypt()
+		result += np.array(dec, dtype=np.float32) / 2  # CKKS scaling
 
 	return result
 
@@ -582,6 +585,7 @@ def _perform_encrypted_search(
 			print(f"Computed encrypted dot products (matmul) in {dot_end - dot_start:.6f} seconds")
 		selected_cluster_indices = iter_indices
 	elif cluster_search_method == "average":
+		## Already computed
 		enc_dot_list = selected_cluster_encdot_list
 	elif cluster_search_method == "tiptoe":
 		# Build a matrix W from ALL clusters, then mask to a single selected cluster.
@@ -623,29 +627,32 @@ def _perform_encrypted_search(
 
 		# For each selected cluster k, mask the query to the k-th block of W.
 		# We then compute the matmul in chunks to avoid hitting the CKKS slot limit.
-		slots = poly_mod_degree // 2
+		slots = DEFAULT_POLY_MOD_DEGREE// 2
+		mask = [0.0] * (len(all_clusters) * dim)
 		for c in selected_clusters:
 			k_idx = cluster_to_block[c]
-			mask = [0.0] * (len(all_clusters) * dim)
 			head = k_idx * dim
 			mask[head : head + dim] = feat[0].tolist()
 
-			dot_start = time.perf_counter()
-			dec = _encrypted_matmul_chunked(ctx, slots, mask, W)
-			dot_end = time.perf_counter()
-			print(f"Computed encrypted dot products for cluster {c} (chunked matmul) in {dot_end - dot_start:.6f} seconds")
+		dot_start = time.perf_counter()
+		dec = _encrypted_matmul_chunked(ctx, slots, mask, W)
+		dot_end = time.perf_counter()
+		print(f"Computed encrypted dot products for cluster {c} (chunked matmul) in {dot_end - dot_start:.6f} seconds")
 
-			# Decrypted scores (one score per position in the cluster)
-			for row, global_idx in enumerate(cluster_globals[k_idx]):
-				scores.append((float(dec[row]), global_idx))
+		# Decrypted scores (one score per position in the cluster)
+		for row, global_idx in enumerate(cluster_globals[k_idx]):
+			scores.append((float(dec[row]), global_idx))
 
 		# We already decrypted the scores for tiptoe clustering.
 		enc_dot_list = None
-
+	else:
+		raise ValueError(f"Unknown cluster search method: {cluster_search_method}")
 	# Scoring
 	if cluster_search_method != "tiptoe":
 		dec_start = time.perf_counter()
 		# Handle both per-item CKKS vectors (list) and a single CKKSVector from matmul
+		print(f"Selected cluster indices: {selected_cluster_indices}")
+		
 		if hasattr(enc_dot_list, "decrypt") and not isinstance(enc_dot_list, list):
 			# Matmul result: decrypt once to get all scores
 			dec_array = np.array(enc_dot_list.decrypt(), dtype=np.float32) / 2
@@ -669,7 +676,9 @@ def _perform_encrypted_search(
 		print(f"Total decrypted scores in {dec_end - dec_start:.6f} seconds")   
 	# Tiptoe already decrypted scores in the block above
 	scores.sort(key=lambda x: x[0], reverse=True)
-	topk = scores[:k]
+	score_topk = [f"{round(s[0], 4)}, {s[1]}" for s in scores[:k]]
+	print(f"Top {k} scores (decrypted): {score_topk}")
+	topk = scores[:DEFAULT_TOP_K]
 	results = []
 	for val, idx in topk:
 		meta = metadata[idx]
