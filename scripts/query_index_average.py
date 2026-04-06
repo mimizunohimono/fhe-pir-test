@@ -10,11 +10,12 @@ import numpy as np
 import torch
 import faiss
 import tenseal as ts
+from PIL import Image
 
 from utils import load_clip_model, normalize_vectors, create_ckks_context
 
-DEFAULT_TOP_CLUSTER = 1
-DEFAULT_TOP_K = 3
+DEFAULT_TOP_CLUSTER = 3
+DEFAULT_TOP_K = 50
 
 
 def perform_plaintext_search(
@@ -167,7 +168,7 @@ def perform_encrypted_search(
 	cluster_encdot_list = {}
 	dot_start = time.perf_counter()
 	for c, inds in cluster_meta["cluster_indices"].items():
-		if c % 100 == 0:
+		if c % 10 == 0:
 			print(f"Processing cluster {c} ...")
 		# Build a matrix of cluster vectors (shape: dim x n)
 		mat = []
@@ -239,7 +240,6 @@ def perform_encrypted_search(
 			sel_decdot = sel_encdot.decrypt()
 		except Exception:
 			sel_decdot = ctx.decrypt(sel_encdot)
-		print(f"decrypted: {sel_decdot}")
 		for c_idx, s_decdot in zip(sel_idx, sel_decdot):
 			val = float(s_decdot / 2)
 			scores.append((val, c_idx))
@@ -279,19 +279,21 @@ def perform_encrypted_search(
 def query_index(
 	index_path: str,
 	meta_path: str,
-	query_text: str,
+	query_text: Optional[str] = None,
+	query_image_path: Optional[str] = None,
 	k: int = 5,
 	device: str = "cpu",
 	use_encryption: bool = False,
 	cluster_meta_path: str = "caltech_cluster_meta.pkl",
 ) -> List[Dict]:
 	"""
-	Queries the FAISS index with text using CLIP embeddings (AVERAGE search).
+	Queries the FAISS index with text or image using CLIP embeddings (AVERAGE search).
 
 	Inputs:
 	- index_path: Path to the FAISS index.
 	- meta_path: Path to metadata.
-	- query_text: Text query string.
+	- query_text: Text query string (mutually exclusive with query_image_path).
+	- query_image_path: Path to query image (mutually exclusive with query_text).
 	- k: Number of top results to return.
 	- device: Device for model ('cpu' or 'cuda').
 	- use_encryption: Whether to use TenSEAL encryption.
@@ -300,6 +302,11 @@ def query_index(
 	Outputs:
 	- List of dictionaries with query results.
 	"""
+	if not query_text and not query_image_path:
+		raise ValueError("Either --query-text or --query-image must be provided")
+	if query_text and query_image_path:
+		raise ValueError("Cannot provide both --query-text and --query-image")
+
 	if not os.path.exists(index_path):
 		raise FileNotFoundError(f"Index file not found: {index_path}")
 	if not os.path.exists(meta_path):
@@ -313,11 +320,22 @@ def query_index(
 	with open(meta_path, "rb") as f:
 		metadata = pickle.load(f)
 
-	print(f"Processing text query: '{query_text}'")
-	inputs = processor(text=[query_text], return_tensors="pt")
-	input_ids = inputs["input_ids"].to(device)
-	with torch.no_grad():
-		feat = model.get_text_features(input_ids=input_ids)
+	if query_text:
+		print(f"Processing text query: '{query_text}'")
+		inputs = processor(text=[query_text], return_tensors="pt")
+		input_ids = inputs["input_ids"].to(device)
+		with torch.no_grad():
+			feat = model.get_text_features(input_ids=input_ids)
+	else:
+		if not os.path.exists(query_image_path):
+			raise FileNotFoundError(f"Query image not found: {query_image_path}")
+		print(f"Processing image query: '{query_image_path}'")
+		image = Image.open(query_image_path).convert("RGB")
+		inputs = processor(images=image, return_tensors="pt")
+		pixel_values = inputs["pixel_values"].to(device)
+		with torch.no_grad():
+			feat = model.get_image_features(pixel_values=pixel_values)
+
 	feat = normalize_vectors(feat.cpu().numpy().astype(np.float32))
 
 	if use_encryption:
@@ -331,7 +349,8 @@ def main() -> None:
 	parser = argparse.ArgumentParser(description="Query FAISS index with AVERAGE cluster search")
 	parser.add_argument("--index-path", default="caltech_index.faiss", help="Path to FAISS index")
 	parser.add_argument("--meta-path", default="caltech_meta.pkl", help="Path to metadata")
-	parser.add_argument("--query-text", required=True, help="Text query string")
+	parser.add_argument("--query-text", help="Text query string")
+	parser.add_argument("--query-image", help="Path to query image file")
 	parser.add_argument("--k", type=int, default=5, help="Number of top results")
 	parser.add_argument("--device", default="cpu", help="cpu or cuda")
 	parser.add_argument(
@@ -346,7 +365,8 @@ def main() -> None:
 	query_index(
 		args.index_path,
 		args.meta_path,
-		args.query_text,
+		query_text=args.query_text,
+		query_image_path=args.query_image,
 		k=args.k,
 		device=args.device,
 		use_encryption=args.encrypt_query,

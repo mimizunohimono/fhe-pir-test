@@ -128,7 +128,7 @@ def encrypted_matmul_chunked(enc_vecs: List[ts.ckks_vector], matrix: List[List[f
 				result[row_idx] += chunk_dot
 			
 			if row_idx == 0:  # Log only for first row to avoid spam
-				print(f"    Row {row_idx}: row_chunk size = {len(row_chunk)}")
+				print(f"Chunk:{chunk_idx}, Row:{row_idx}, row_chunk size = {len(row_chunk)}")
 	
 	print(f"Completed chunked matmul for {num_rows} rows")
 	return result
