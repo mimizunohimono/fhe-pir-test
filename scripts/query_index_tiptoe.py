@@ -13,12 +13,11 @@ import faiss
 import tenseal as ts
 from PIL import Image
 
-from utils import load_clip_model, normalize_vectors, create_ckks_context, split_and_encrypt_vector, encrypted_matmul_chunked
+from utils import load_clip_model, normalize_vectors, create_ckks_context, split_and_encrypt_vector, encrypted_matmul_chunked, IS_DEBUG
 
 DEFAULT_TOP_CLUSTER = 1
 DEFAULT_POLY_MOD_DEGREE = 8192
-DEFAULT_TOP_K = 3
-
+DEFAULT_TOP_K = 5
 
 def perform_plaintext_search(
     feat: np.ndarray,
@@ -110,11 +109,11 @@ def perform_plaintext_search(
             "assigned_cluster": cluster,
         }
         results.append(result)
-
-    print("Top results:")
-    for r in results:
-        print(r)
-    return results
+    if IS_DEBUG:
+        print("Top results:")
+        for r in results:
+            print(r)
+        return results
 
 
 def perform_encrypted_search(
@@ -168,16 +167,15 @@ def perform_encrypted_search(
             selected_cluster_indices.append(idx)
             idx_to_cluster[idx] = c
     cluster_end = time.perf_counter()
-    
-    print(f"Cluster distances (sorted): {np.sort(dists)[:cluster_top_k]}")
-    print(f"Cluster selection time: {cluster_end - cluster_start:.6f} seconds")
-    print(f"Selected clusters {selected_clusters} with {len(selected_cluster_indices)} total members")
-
+    print(f"Cluster selection time (s): {cluster_end - cluster_start:.6f} seconds")
+    if IS_DEBUG:
+        print(f"Cluster distances (sorted): {np.sort(dists)[:cluster_top_k]}")
+        print(f"Selected clusters {selected_clusters} with {len(selected_cluster_indices)} total members")
     # Build W: encrypted matrix construction
-    print("Creating TenSEAL CKKS context...")
-    start = time.perf_counter()
+    if IS_DEBUG:
+        print("Creating TenSEAL CKKS context...")
+    query_start = time.perf_counter()
     ctx = create_ckks_context()
-
     all_clusters = list(cluster_meta["cluster_indices"].keys())
     cluster_to_block = {c: i for i, c in enumerate(all_clusters)}
     cluster_vecs = []
@@ -216,12 +214,13 @@ def perform_encrypted_search(
     # 				row.append(0.0)
     # 		W.append(row)
 
-    print(f"Constructed padded matrix W with shape ({len(W)}, {len(W[0])}) for matmul")
-
-    # For each selected cluster, prepare query and compute encrypted matmul
-    slots = DEFAULT_POLY_MOD_DEGREE // 2
+    if IS_DEBUG:
+        print(f"Constructed padded matrix W with shape ({len(W)}, {len(W[0])}) for matmul")
     
-    print(f"DEBUG: Total mask size = {len(all_clusters) * dim}, slots = {slots}, dim = {dim}, num_clusters = {len(all_clusters)}")
+    # For each selected cluster, prepare query and compute encrypted matmul
+    slots = DEFAULT_POLY_MOD_DEGREE // 2    
+    if IS_DEBUG:
+        print(f"DEBUG: Total mask size = {len(all_clusters) * dim}, slots = {slots}, dim = {dim}, num_clusters = {len(all_clusters)}")
     
     scores = []
     for c in selected_clusters:
@@ -236,22 +235,25 @@ def perform_encrypted_search(
         dot_start = time.perf_counter()
         enc_vecs = split_and_encrypt_vector(mask, ctx, slots)
         
-        print(f"DEBUG: Cluster {c}: mask updated [head={head}, head+dim={head+dim}], created {len(enc_vecs)} encrypted chunks")
+        if IS_DEBUG:
+            print(f"DEBUG: Cluster {c}: mask updated [head={head}, head+dim={head+dim}], created {len(enc_vecs)} encrypted chunks")
         
         # Compute encrypted matmul
         enc_prod_list = encrypted_matmul_chunked(enc_vecs, W, slots)
         dot_end = time.perf_counter()
-        print(f"Computed encrypted dot products for cluster {c} (chunked matmul) in {dot_end - dot_start:.6f} seconds")
+        print(f"Computed encrypted dot products for cluster {c} (chunked matmul): {dot_end - dot_start:.6f}")
 
         # Decrypted scores (one score per position in the cluster)
+        dec_start = time.perf_counter()
         dec_prod_list = [enc_prod.decrypt()[0] / 2 for enc_prod in enc_prod_list]
-        
+        dec_end = time.perf_counter()
+        print(f"Decrypted dot products for cluster {c} (one per position): {dec_end - dec_start:.6f} seconds")
         for idx, global_idx in enumerate(cluster_globals[k_idx]):
             target_dec_prod = dec_prod_list[idx]
             scores.append((target_dec_prod, global_idx))
     
     # Sort and return top-k
-    rank_k = DEFAULT_TOP_K
+    rank_k = k if k is not None else DEFAULT_TOP_K
     scores.sort(key=lambda x: x[0], reverse=True)
     score_topk = [f"{round(s[0], 4)}, {s[1]}" for s in scores[:rank_k]]
     print(f"Top {rank_k} scores (decrypted): {score_topk}")
@@ -271,11 +273,15 @@ def perform_encrypted_search(
         }
         results.append(result)
 
-    end = time.perf_counter()
-    print(f"Total encrypted query time: {end - start:.6f} seconds")
-    print("Top results (decrypted scores):")
-    for r in results:
-        print(r)
+    query_end = time.perf_counter()
+    print(f"Total encrypted query time: {query_end - query_start:.6f} seconds")
+    if IS_DEBUG:
+        print("Top results (decrypted scores):")
+        for r in results:
+            print(r)
+    else:
+        result_index_list = [r["index"] for r in results]
+        print(f"Top {k} results indices: {result_index_list}")
     return results
 
 
@@ -326,7 +332,8 @@ def query_index(
         metadata = pickle.load(f)
 
     if query_text:
-        print(f"Processing text query: '{query_text}'")
+        if IS_DEBUG:
+            print(f"Processing text query: '{query_text}'")
         inputs = processor(text=[query_text], return_tensors="pt")
         input_ids = inputs["input_ids"].to(device)
         with torch.no_grad():
@@ -334,7 +341,8 @@ def query_index(
     else:
         if not os.path.exists(query_image_path):
             raise FileNotFoundError(f"Query image not found: {query_image_path}")
-        print(f"Processing image query: '{query_image_path}'")
+        if IS_DEBUG:
+            print(f"Processing image query: '{query_image_path}'")
         image = Image.open(query_image_path).convert("RGB")
         inputs = processor(images=image, return_tensors="pt")
         pixel_values = inputs["pixel_values"].to(device)
@@ -342,7 +350,8 @@ def query_index(
             feat = model.get_image_features(pixel_values=pixel_values)
 
     feat = normalize_vectors(feat.cpu().numpy().astype(np.float32))
-    print(f"DEBUG: feat shape = {feat.shape}, feat[0] shape = {feat[0].shape if len(feat) > 0 else 'N/A'}")
+    if IS_DEBUG:
+        print(f"DEBUG: feat shape = {feat.shape}, feat[0] shape = {feat[0].shape if len(feat) > 0 else 'N/A'}")
 
     if use_encryption:
         return perform_encrypted_search(feat, index, metadata, k, cluster_meta_path, umap_model_path)

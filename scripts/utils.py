@@ -11,7 +11,8 @@ DEFAULT_POLY_MOD_DEGREE = 8192
 DEFAULT_COEFF_MOD_BIT_SIZES = [60, 40, 40, 60]
 DEFAULT_TOP_CLUSTER = 1
 DEFAULT_TOP_K = 3
-
+IS_DEBUG = False
+# IS_DEBUG = True
 
 def load_clip_model(device: str = "cpu"):
 	"""Load CLIP model and processor."""
@@ -67,8 +68,8 @@ def split_and_encrypt_vector(plaintext_vec: List[float], ctx: ts.Context, slots:
 		
 		enc_chunk = ts.ckks_vector(ctx, chunk)
 		enc_chunks.append(enc_chunk)
-	
-	print(f"Split vector of length {vec_len} into {num_chunks} encrypted chunks (slot size: {slots})")
+	if IS_DEBUG:
+		print(f"Split vector of length {vec_len} into {num_chunks} encrypted chunks (slot size: {slots})")
 	return enc_chunks
 
 
@@ -93,8 +94,9 @@ def encrypted_matmul_chunked(enc_vecs: List[ts.ckks_vector], matrix: List[List[f
 	# Get vector length from matrix columns
 	vec_len = len(matrix[0]) if matrix else 0
 	
-	print(f"Matrix shape: {num_rows} x {vec_len}")
-	print(f"Number of encrypted chunks: {num_chunks}, slot size: {slots}")
+	if IS_DEBUG:
+		print(f"Matrix shape: {num_rows} x {vec_len}")
+		print(f"Number of encrypted chunks: {num_chunks}, slot size: {slots}")
 	
 	# Initialize result list (one encrypted value per row)
 	result = [None] * num_rows
@@ -127,8 +129,9 @@ def encrypted_matmul_chunked(enc_vecs: List[ts.ckks_vector], matrix: List[List[f
 			else:
 				result[row_idx] += chunk_dot
 			
-			if row_idx == 0:  # Log only for first row to avoid spam
+			if row_idx == 0 and IS_DEBUG:
 				print(f"Chunk:{chunk_idx}, Row:{row_idx}, row_chunk size = {len(row_chunk)}")
 	
-	print(f"Completed chunked matmul for {num_rows} rows")
+	if IS_DEBUG:
+		print(f"Completed chunked matmul for {num_rows} rows")
 	return result

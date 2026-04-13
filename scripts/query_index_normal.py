@@ -13,10 +13,9 @@ import tenseal as ts
 from PIL import Image
 import matplotlib.pyplot as plt
 
-from utils import load_clip_model, normalize_vectors, create_ckks_context
+from utils import load_clip_model, normalize_vectors, create_ckks_context, IS_DEBUG
 
-DEFAULT_TOP_K = 3
-
+DEFAULT_TOP_K = 5
 
 def save_score_histogram(scores: List[float], hist_image_path: str) -> None:
 	"""Save a cosine similarity histogram image from a list of scores."""
@@ -29,7 +28,6 @@ def save_score_histogram(scores: List[float], hist_image_path: str) -> None:
 	plt.tight_layout()
 	plt.savefig(hist_image_path, dpi=150)
 	plt.close()
-
 
 def perform_plaintext_search(
 	feat: np.ndarray,
@@ -50,7 +48,8 @@ def perform_plaintext_search(
 	Outputs:
 	- List of result dictionaries.
 	"""
-	print("Performing global index search (plaintext)...")
+	if IS_DEBUG:
+		print("Performing global index search (plaintext)...")
 	# Search for all results (or up to k if k is larger than index size)
 	search_k = max(k, index.ntotal)
 	D, I = index.search(feat, search_k)
@@ -67,19 +66,6 @@ def perform_plaintext_search(
 	if hist_image:
 		score_values = [score for score, _ in all_scores]
 		save_score_histogram(score_values, hist_image)
-
-	# Print top 100
-	# print(f"\nTotal scores computed: {len(all_scores)}")
-	# print("\n=== Top 100 by cosine similarity ===")
-	# for i, (score, idx) in enumerate(all_scores[:100], 1):
-	# 	meta = metadata[idx]
-	# 	print(f"{i:3d}. Score: {score:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
-	
-	# # Print bottom 100
-	# print("\n=== Bottom 100 by cosine similarity ===")
-	# for i, (score, idx) in enumerate(all_scores[-100:][::-1], 1):
-	# 	meta = metadata[idx]
-	# 	print(f"{i:3d}. Score: {score:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
 	
 	# Return top-k results as before
 	results = []
@@ -116,18 +102,23 @@ def perform_encrypted_search(
 	Outputs:
 	- List of result dictionaries.
 	"""
-	print("Creating TenSEAL CKKS context and encrypting query vector...")
+	if IS_DEBUG:
+		print("Creating TenSEAL CKKS context and encrypting query vector...")
 	start = time.perf_counter()
 	ctx = create_ckks_context()
 	enc_start = time.perf_counter()
 	enc_q = ts.ckks_vector(ctx, feat[0])
 	enc_end = time.perf_counter()
-	print(f"Query Encryption time: {enc_end - enc_start:.6f} seconds")
+	if IS_DEBUG:
+		print(f"Query Encryption time (s): {enc_end - enc_start:.6f}")
 
 	# Build a matrix of all index vectors and compute encrypted dot products via matmul.
 	iter_indices = list(range(index.ntotal))
+	if IS_DEBUG:
+		print(f"Computing encrypted dot products for {len(iter_indices)} index vectors...")
 	mat = []
 	dim = index.d
+	dot_start = time.perf_counter()
 	for i in iter_indices:
 		try:
 			v = index.reconstruct(i)
@@ -135,22 +126,23 @@ def perform_encrypted_search(
 			v = np.empty((dim,), dtype="float32")
 			index.reconstruct(i, v)
 		mat.append(v)
-
+	enc_dot_list = []
 	if len(mat) == 0:
-		enc_dot_list = []
 		selected_indices = iter_indices
 	else:
-		mat = np.vstack(mat).T
-		dot_start = time.perf_counter()
-		enc_dot_list = enc_q.matmul(mat.tolist())
-		dot_end = time.perf_counter()
-		print(f"Computed encrypted dot products (matmul) in {dot_end - dot_start:.6f} seconds")
+		for mt in mat:
+			enc_dot = enc_q.dot(mt)
+			enc_dot_list.append(enc_dot)
+		# mat = np.vstack(mat).T
+		# enc_dot_list = enc_q.matmul(mat.tolist())
 		selected_indices = iter_indices
-
+	dot_end = time.perf_counter()
+	print(f"Computed encrypted dot products (matmul)(s): {dot_end - dot_start:.6f}")
 	# Decryption
 	scores = []
 	dec_start = time.perf_counter()
-	print(f"Selected indices: {selected_indices}")
+	if IS_DEBUG:
+		print(f"Selected indices: {selected_indices}")
 	
 	if hasattr(enc_dot_list, "decrypt") and not isinstance(enc_dot_list, list):
 		# Matmul result: decrypt once to get all scores
@@ -159,7 +151,8 @@ def perform_encrypted_search(
 		for i, val_raw in zip(selected_indices, dec_array):
 			scores.append((float(val_raw), i))
 	else:
-		print(f"length of enc_dot_list: {len(enc_dot_list)}")
+		if IS_DEBUG:
+			print(f"length of enc_dot_list: {len(enc_dot_list)}")
 		for i, enc_dot in zip(selected_indices, enc_dot_list):
 			try:
 				dec = enc_dot.decrypt()
@@ -171,7 +164,8 @@ def perform_encrypted_search(
 				val_raw = float(dec / 2)
 			scores.append((val_raw, i))
 	dec_end = time.perf_counter()
-	print(f"Total decrypted scores in {dec_end - dec_start:.6f} seconds")
+	print(f"Decrypted scores for {len(scores)} (s): {dec_end - dec_start:.6f}")
+	# print(f"Total decryption time (s): {dec_end - dec_start:.6f}")
 
 	if hist_image:
 		score_values = [score for score, _ in scores]
@@ -180,21 +174,21 @@ def perform_encrypted_search(
 	# Sort and return top-k
 	scores.sort(key=lambda x: x[0], reverse=True)
 	
-	# Print top 100
-	print(f"\nTotal scores computed: {len(scores)}")
-	print("\n=== Top 100 by cosine similarity ===")
-	for i, (val, idx) in enumerate(scores[:100], 1):
-		meta = metadata[idx]
-		print(f"{i:3d}. Score: {val:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
+	# Print top 10
+	if IS_DEBUG:
+		print(f"\nTotal scores computed: {len(scores)}")
+		print("\n=== Top 10 by cosine similarity ===")
+		for i, (val, idx) in enumerate(scores[:10], 1):
+			meta = metadata[idx]
+			print(f"{i:3d}. Score: {val:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
+		
+		# Print bottom 10
+		print("\n=== Bottom 10 by cosine similarity ===")
+		for i, (val, idx) in enumerate(scores[-10::-1], 1):
+			meta = metadata[idx]
+			print(f"{i:3d}. Score: {val:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
 	
-	# Print bottom 100
-	print("\n=== Bottom 100 by cosine similarity ===")
-	for i, (val, idx) in enumerate(scores[-100::-1], 1):
-		meta = metadata[idx]
-		print(f"{i:3d}. Score: {val:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
-	
-	topk = scores[:DEFAULT_TOP_K]
-	
+	topk = scores[:k]
 	results = []
 	for val, idx in topk:
 		meta = metadata[idx]
@@ -208,9 +202,16 @@ def perform_encrypted_search(
 		results.append(result)
 	
 	end = time.perf_counter()
-	print(f"\nTotal encrypted query time: {end - start:.6f} seconds")
+	if IS_DEBUG:
+		print(f"\nTotal encrypted query time (s): {end - start:.6f}")
+	if IS_DEBUG:
+		print("Top results (decrypted scores):")
+		for r in results:
+			print(r)
+	else:
+		result_index_list = [r["index"] for r in results]
+		print(f"Top {k} results indices: {result_index_list}")
 	return results
-
 
 def query_index(
 	index_path: str,
@@ -247,10 +248,12 @@ def query_index(
 	if not os.path.exists(meta_path):
 		raise FileNotFoundError(f"Meta file not found: {meta_path}")
 
-	print(f"Loading CLIP model on {device}...")
+	if IS_DEBUG:
+		print(f"Loading CLIP model on {device}...")
 	model, processor = load_clip_model(device)
 
-	print(f"Loading index from {index_path}...")
+	if IS_DEBUG:
+		print(f"Loading index from {index_path}...")
 	index = faiss.read_index(index_path)
 	with open(meta_path, "rb") as f:
 		metadata = pickle.load(f)
@@ -264,7 +267,8 @@ def query_index(
 	else:
 		if not os.path.exists(query_image_path):
 			raise FileNotFoundError(f"Query image not found: {query_image_path}")
-		print(f"Processing image query: '{query_image_path}'")
+		if IS_DEBUG:
+			print(f"Processing image query: '{query_image_path}'")
 		image = Image.open(query_image_path).convert("RGB")
 		inputs = processor(images=image, return_tensors="pt")
 		pixel_values = inputs["pixel_values"].to(device)

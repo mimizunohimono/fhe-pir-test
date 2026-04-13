@@ -12,12 +12,11 @@ import faiss
 import tenseal as ts
 from PIL import Image
 
-from utils import load_clip_model, normalize_vectors, create_ckks_context
+from utils import load_clip_model, normalize_vectors, create_ckks_context, IS_DEBUG
 
 DEFAULT_TOP_CLUSTER = 3
 DEFAULT_TOP_K = 50
-DEFAULT_TOP_L = 3
-
+DEFAULT_TOP_L = 5
 
 def perform_plaintext_search(
 	feat: np.ndarray,
@@ -49,7 +48,7 @@ def perform_plaintext_search(
 	cluster_averages = {}
 	dot_start = time.perf_counter()
 	for c, inds in cluster_meta["cluster_indices"].items():
-		if c % 100 == 0:
+		if c % 100 == 0 and IS_DEBUG:
 			print(f"Processing cluster {c} ...")
 		
 		# Build a matrix of cluster vectors
@@ -85,17 +84,19 @@ def perform_plaintext_search(
 		for idx in cluster_inds:
 			selected_cluster_index_list.append(idx)
 			idx_to_cluster[idx] = c
-
-	print(f"Selected clusters {selected_clusters} (scores: {[round(v, 4) for c, v in sorted_clusters[:top_k]]}) with {len(selected_cluster_index_list)} total members")
+	if IS_DEBUG:
+		print(f"Selected clusters {selected_clusters} (scores: {[round(v, 4) for c, v in sorted_clusters[:top_k]]}) with {len(selected_cluster_index_list)} total members")
 
 	# Plaintext search across selected clusters
-	print(f"Searching across {len(selected_clusters)} selected clusters (plaintext)...")
+	if IS_DEBUG:
+		print(f"Searching across {len(selected_clusters)} selected clusters (plaintext)...")
 	results_dict = {}
 	for c in selected_clusters:
 		cluster_file = cluster_meta["cluster_index_files"].get(c)
 		cluster_inds = cluster_meta["cluster_indices"].get(c, [])
 		if cluster_file and os.path.exists(cluster_file) and len(cluster_inds) > 0:
-			print(f"  Searching cluster {c} ({len(cluster_inds)} members)...")
+			if IS_DEBUG:
+				print(f"  Searching cluster {c} ({len(cluster_inds)} members)...")
 			cluster_index = faiss.read_index(cluster_file)
 			D, I = cluster_index.search(feat, min(k, len(cluster_inds)))
 			for score, idx in zip(D[0], I[0]):
@@ -122,10 +123,10 @@ def perform_plaintext_search(
 			"assigned_cluster": cluster,
 		}
 		results.append(result)
-
-	print("Top results:")
-	for r in results:
-		print(r)
+	if IS_DEBUG:
+		print("Top results:")
+		for r in results:
+			print(r)
 	return results
 
 
@@ -156,20 +157,22 @@ def perform_encrypted_search(
 		cluster_meta = pickle.load(f)
 
 	# Create CKKS context
-	print("Creating TenSEAL CKKS context...")
-	start = time.perf_counter()
+	if IS_DEBUG:
+		print("Creating TenSEAL CKKS context...")
+	query_start = time.perf_counter()
 	ctx = create_ckks_context()
 	enc_start = time.perf_counter()
 	enc_q = ts.ckks_vector(ctx, feat[0])
 	enc_end = time.perf_counter()
-	print(f"Query Encryption time: {enc_end - enc_start:.6f} seconds")
+	if IS_DEBUG:
+		print(f"Query Encryption time (s): {enc_end - enc_start:.6f}")
 
 	# Compute encrypted average dot products for each cluster
 	cluster_enc_aves = {}
 	cluster_encdot_list = {}
 	dot_start = time.perf_counter()
 	for c, inds in cluster_meta["cluster_indices"].items():
-		if c % 10 == 0:
+		if c % 10 == 0 and IS_DEBUG:
 			print(f"Processing cluster {c} ...")
 		# Build a matrix of cluster vectors (shape: dim x n)
 		mat = []
@@ -206,7 +209,7 @@ def perform_encrypted_search(
 			val = float(dec_avg) / 2
 		cluster_averages[c] = val
 	dec_end = time.perf_counter()
-	print(f"Decryption time: {dec_end - dec_start:.6f} seconds")
+	print(f"Decryption time (s): {dec_end - dec_start:.6f}")
 
 	# Select top clusters by encrypted average
 	top_k = min(DEFAULT_TOP_CLUSTER, len(cluster_averages))
@@ -228,13 +231,15 @@ def perform_encrypted_search(
 			selected_cluster_encdot_list.append(enc_dot_mat)
 			selected_cluster_index_list.append(index_list)
 
-	print(f"Selected clusters {selected_clusters} (scores: {[round(v, 4) for c, v in sorted_clusters[:top_k]]}) with {len(selected_cluster_index_list)} total members")
+	if IS_DEBUG:
+		print(f"Selected clusters {selected_clusters} (scores: {[round(v, 4) for c, v in sorted_clusters[:top_k]]}) with {len(selected_cluster_index_list)} total members")
 
 	# Decrypt and score results
 	scores = []
 	dec_start = time.perf_counter()
-	print(f"Selected cluster indices: {selected_cluster_index_list}")
-	print(f"Number of encrypted dot product matrices: {len(selected_cluster_encdot_list)}")
+	if IS_DEBUG:
+		print(f"Selected cluster indices: {selected_cluster_index_list}")
+		print(f"Number of encrypted dot product matrices: {len(selected_cluster_encdot_list)}")
 
 	for sel_idx, sel_encdot in zip(selected_cluster_index_list, selected_cluster_encdot_list):
 		try:
@@ -246,13 +251,14 @@ def perform_encrypted_search(
 			scores.append((val, c_idx))
 
 	dec_end = time.perf_counter()
-	print(f"Total decrypted scores in {dec_end - dec_start:.6f} seconds")
+	print(f"Total decryption time (s): {dec_end - dec_start:.6f}")
 
 	# Sort and return top-k
 	scores.sort(key=lambda x: x[0], reverse=True)
 	rank_k = DEFAULT_TOP_K
 	score_topk = [f"{round(s[0], 4)}, {s[1]}" for s in scores[:rank_k]]
-	print(f"Top {rank_k} scores (decrypted): {score_topk}")
+	if IS_DEBUG:
+		print(f"Top {rank_k} scores (decrypted): {score_topk}")
 	topk = scores[:rank_k]
 
 	results = []
@@ -269,8 +275,8 @@ def perform_encrypted_search(
 		}
 		results.append(result)
 
-	end = time.perf_counter()
-	print(f"Total encrypted query time: {end - start:.6f} seconds")
+	query_end = time.perf_counter()
+	print(f"Total encrypted query time: {query_end - query_start:.6f} seconds")
 	print("Top results (decrypted scores):")
 	for r in results:
 		print(r)
@@ -304,20 +310,21 @@ def perform_encrypted_search_quick(
 		cluster_meta = pickle.load(f)
 
 	# Create CKKS context and encrypt query
-	print("Creating TenSEAL CKKS context for quick encrypted search...")
+	if IS_DEBUG:
+		print("Creating TenSEAL CKKS context for quick encrypted search...")
 	start = time.perf_counter()
 	ctx = create_ckks_context()
 	enc_start = time.perf_counter()
 	enc_q = ts.ckks_vector(ctx, feat[0])
 	enc_end = time.perf_counter()
-	print(f"Query Encryption time: {enc_end - enc_start:.6f} seconds")
+	print(f"Query Encryption time (s): {enc_end - enc_start:.6f}")
 
 	# Build cluster representative vectors by summing member vectors
 	cluster_enc_scores = {}
 	cluster_lengths = {}
 	dot_start = time.perf_counter()
 	for c, inds in cluster_meta["cluster_indices"].items():
-		if c % 10 == 0:
+		if c % 10 == 0 and IS_DEBUG:
 			print(f"Processing cluster {c} ...")
 		if len(inds) == 0:
 			cluster_enc_scores[c] = 0
@@ -332,7 +339,7 @@ def perform_encrypted_search_quick(
 		cluster_lengths[c] = len(inds)
 		cluster_enc_scores[c] = enc_q.dot(rep.tolist())
 	dot_end = time.perf_counter()
-	print(f"Encrypted cluster representative computation time: {dot_end - dot_start:.6f} seconds")
+	print(f"Step.1 Merge cluster and dot product (s): {dot_end - dot_start:.6f}")
 
 	# Decrypt cluster representative scores and choose top clusters
 	cluster_avgs = {}
@@ -351,14 +358,16 @@ def perform_encrypted_search_quick(
 			raw_score = float(dec_val) / 2
 		cluster_avgs[c] = raw_score / max(1, cluster_lengths.get(c, 1))
 	dec_end = time.perf_counter()
-	print(f"Cluster representative decryption time: {dec_end - dec_start:.6f} seconds")
+	print(f"Step.2 Decrypt cluster scores (s): {dec_end - dec_start:.6f}")
 
 	top_k = min(DEFAULT_TOP_CLUSTER, len(cluster_avgs))
 	sorted_clusters = sorted(cluster_avgs.items(), key=lambda x: x[1], reverse=True)
 	selected_clusters = [c for c, _ in sorted_clusters[:top_k]]
-	print(f"Selected clusters {selected_clusters} (scores: {[round(v, 4) for c, v in sorted_clusters[:top_k]]})")
+	if IS_DEBUG:
+		print(f"Selected clusters {selected_clusters} (scores: {[round(v, 4) for c, v in sorted_clusters[:top_k]]})")
 
 	# Build the masked query and W rows for selected clusters
+	mergeindex_start = time.perf_counter()
 	q_block = feat[0].tolist()
 	q_mask = []
 	for _ in selected_clusters:
@@ -398,8 +407,11 @@ def perform_encrypted_search_quick(
 	row_enc_scores = []
 	for row in W_rows:
 		row_enc_scores.append(enc_q_mask.dot(row))
+	mergeindex_end = time.perf_counter()
+	print(f"Step.3 Merge cluster vectors and compute encrypted scores (s): {mergeindex_end - mergeindex_start:.6f}")
 
 	# Decrypt row scores and choose top rows
+	indexscore_start = time.perf_counter()
 	row_scores = []
 	for enc_score in row_enc_scores:
 		try:
@@ -410,10 +422,10 @@ def perform_encrypted_search_quick(
 			row_scores.append(float(dec_val[0]) / 2)
 		else:
 			row_scores.append(float(dec_val) / 2)
-
 	top_l = min(DEFAULT_TOP_L, len(row_scores))
 	sorted_rows = sorted(range(len(row_scores)), key=lambda x: row_scores[x], reverse=True)[:top_l]
-	print(f"Selected top rows {sorted_rows} (scores: {[round(row_scores[i], 4) for i in sorted_rows]})")
+	if IS_DEBUG:
+		print(f"Selected top rows {sorted_rows} (scores: {[round(row_scores[i], 4) for i in sorted_rows]})")
 
 	# Gather candidate indices from selected clusters and rows
 	candidate_ids = []
@@ -437,7 +449,8 @@ def perform_encrypted_search_quick(
 
 	candidate_scores.sort(key=lambda x: x[0], reverse=True)
 	final_candidates = candidate_scores[:k]
-
+	indexscore_end = time.perf_counter()
+	print(f"Step.4 Compute and decrypt index scores (s): {indexscore_end - indexscore_start:.6f}")
 	results = []
 	for score, idx, cluster in final_candidates:
 		meta = metadata[idx]
@@ -452,14 +465,15 @@ def perform_encrypted_search_quick(
 				"assigned_cluster": cluster,
 			}
 		)
-
 	end = time.perf_counter()
-	print(f"Total quick encrypted query time: {end - start:.6f} seconds")	
-	print("Top quick results:")
-	for r in results:
-		print(r)
+	print(f"Total quick encrypted query time (s): {end - start:.6f}")
+	if IS_DEBUG:
+		for r in results:
+			print(r)
+	else:
+		result_index_list = [r["index"] for r in results]
+		print(f"Top {k} results indices: {result_index_list}")
 	return results
-
 
 def query_index(
 	index_path: str,
