@@ -11,10 +11,24 @@ import torch
 import faiss
 import tenseal as ts
 from PIL import Image
+import matplotlib.pyplot as plt
 
 from utils import load_clip_model, normalize_vectors, create_ckks_context
 
 DEFAULT_TOP_K = 3
+
+
+def save_score_histogram(scores: List[float], hist_image_path: str) -> None:
+	"""Save a cosine similarity histogram image from a list of scores."""
+	plt.figure(figsize=(8, 6))
+	plt.hist(scores, bins=50, color="#4c72b0", edgecolor="black")
+	plt.title("Cosine similarity distribution")
+	plt.xlabel("Cosine similarity")
+	plt.ylabel("Count")
+	plt.grid(alpha=0.3)
+	plt.tight_layout()
+	plt.savefig(hist_image_path, dpi=150)
+	plt.close()
 
 
 def perform_plaintext_search(
@@ -22,6 +36,7 @@ def perform_plaintext_search(
 	index: faiss.Index,
 	metadata: List[Dict],
 	k: int,
+	hist_image: Optional[str] = None,
 ) -> List[Dict]:
 	"""
 	Performs plaintext global search on the FAISS index.
@@ -48,19 +63,23 @@ def perform_plaintext_search(
 	
 	# Sort by score (descending)
 	all_scores.sort(key=lambda x: x[0], reverse=True)
-	
+
+	if hist_image:
+		score_values = [score for score, _ in all_scores]
+		save_score_histogram(score_values, hist_image)
+
 	# Print top 100
-	print(f"\nTotal scores computed: {len(all_scores)}")
-	print("\n=== Top 100 by cosine similarity ===")
-	for i, (score, idx) in enumerate(all_scores[:100], 1):
-		meta = metadata[idx]
-		print(f"{i:3d}. Score: {score:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
+	# print(f"\nTotal scores computed: {len(all_scores)}")
+	# print("\n=== Top 100 by cosine similarity ===")
+	# for i, (score, idx) in enumerate(all_scores[:100], 1):
+	# 	meta = metadata[idx]
+	# 	print(f"{i:3d}. Score: {score:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
 	
-	# Print bottom 100
-	print("\n=== Bottom 100 by cosine similarity ===")
-	for i, (score, idx) in enumerate(all_scores[-100:][::-1], 1):
-		meta = metadata[idx]
-		print(f"{i:3d}. Score: {score:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
+	# # Print bottom 100
+	# print("\n=== Bottom 100 by cosine similarity ===")
+	# for i, (score, idx) in enumerate(all_scores[-100:][::-1], 1):
+	# 	meta = metadata[idx]
+	# 	print(f"{i:3d}. Score: {score:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
 	
 	# Return top-k results as before
 	results = []
@@ -83,6 +102,7 @@ def perform_encrypted_search(
 	index: faiss.Index,
 	metadata: List[Dict],
 	k: int,
+	hist_image: Optional[str] = None,
 ) -> List[Dict]:
 	"""
 	Performs encrypted global search using TenSEAL CKKS.
@@ -153,6 +173,10 @@ def perform_encrypted_search(
 	dec_end = time.perf_counter()
 	print(f"Total decrypted scores in {dec_end - dec_start:.6f} seconds")
 
+	if hist_image:
+		score_values = [score for score, _ in scores]
+		save_score_histogram(score_values, hist_image)
+
 	# Sort and return top-k
 	scores.sort(key=lambda x: x[0], reverse=True)
 	
@@ -196,6 +220,7 @@ def query_index(
 	k: int = 5,
 	device: str = "cpu",
 	use_encryption: bool = False,
+	hist_image: Optional[str] = None,
 ) -> List[Dict]:
 	"""
 	Queries the FAISS index with text or image using CLIP embeddings (normal search).
@@ -249,9 +274,9 @@ def query_index(
 	feat = normalize_vectors(feat.cpu().numpy().astype(np.float32))
 
 	if use_encryption:
-		return perform_encrypted_search(feat, index, metadata, k)
+		return perform_encrypted_search(feat, index, metadata, k, hist_image=hist_image)
 	else:
-		return perform_plaintext_search(feat, index, metadata, k)
+		return perform_plaintext_search(feat, index, metadata, k, hist_image=hist_image)
 
 
 def main() -> None:
@@ -262,6 +287,7 @@ def main() -> None:
 	parser.add_argument("--query-text", help="Text query string")
 	parser.add_argument("--query-image", help="Path to query image file")
 	parser.add_argument("--k", type=int, default=5, help="Number of top results")
+	parser.add_argument("--hist-image", help="Path to save cosine similarity histogram image")
 	parser.add_argument("--device", default="cpu", help="cpu or cuda")
 	parser.add_argument(
 		"--encrypt-query",
@@ -279,6 +305,7 @@ def main() -> None:
 		k=args.k,
 		device=args.device,
 		use_encryption=args.encrypt_query,
+		hist_image=args.hist_image,
 	)
 
 

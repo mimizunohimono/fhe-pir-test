@@ -16,6 +16,7 @@ from utils import load_clip_model, normalize_vectors, create_ckks_context
 
 DEFAULT_TOP_CLUSTER = 3
 DEFAULT_TOP_K = 50
+DEFAULT_TOP_L = 3
 
 
 def perform_plaintext_search(
@@ -225,7 +226,7 @@ def perform_encrypted_search(
 		enc_dot_mat = cluster_encdot_list.get(c)
 		if enc_dot_mat is not None:
 			selected_cluster_encdot_list.append(enc_dot_mat)
-		selected_cluster_index_list.append(index_list)
+			selected_cluster_index_list.append(index_list)
 
 	print(f"Selected clusters {selected_clusters} (scores: {[round(v, 4) for c, v in sorted_clusters[:top_k]]}) with {len(selected_cluster_index_list)} total members")
 
@@ -271,6 +272,190 @@ def perform_encrypted_search(
 	end = time.perf_counter()
 	print(f"Total encrypted query time: {end - start:.6f} seconds")
 	print("Top results (decrypted scores):")
+	for r in results:
+		print(r)
+	return results
+
+
+def perform_encrypted_search_quick(
+	feat: np.ndarray,
+	index: faiss.Index,
+	metadata: List[Dict],
+	k: int,
+	cluster_meta_path: str,
+) -> List[Dict]:
+	"""
+	Performs a faster encrypted search using cluster representatives and masked query rows.
+
+	Inputs:
+	- feat: Normalized query feature vector.
+	- index: FAISS index.
+	- metadata: Image metadata.
+	- k: Number of results.
+	- cluster_meta_path: Path to cluster metadata.
+
+	Outputs:
+	- List of result dictionaries.
+	"""
+	# Load cluster metadata
+	if not os.path.exists(cluster_meta_path):
+		raise FileNotFoundError(f"Cluster meta file not found: {cluster_meta_path}")
+	with open(cluster_meta_path, "rb") as f:
+		cluster_meta = pickle.load(f)
+
+	# Create CKKS context and encrypt query
+	print("Creating TenSEAL CKKS context for quick encrypted search...")
+	start = time.perf_counter()
+	ctx = create_ckks_context()
+	enc_start = time.perf_counter()
+	enc_q = ts.ckks_vector(ctx, feat[0])
+	enc_end = time.perf_counter()
+	print(f"Query Encryption time: {enc_end - enc_start:.6f} seconds")
+
+	# Build cluster representative vectors by summing member vectors
+	cluster_enc_scores = {}
+	cluster_lengths = {}
+	dot_start = time.perf_counter()
+	for c, inds in cluster_meta["cluster_indices"].items():
+		if c % 10 == 0:
+			print(f"Processing cluster {c} ...")
+		if len(inds) == 0:
+			cluster_enc_scores[c] = 0
+			cluster_lengths[c] = 0
+			continue
+
+		rep = np.zeros((index.d,), dtype="float32")
+		for i in inds:
+			v = np.empty((index.d,), dtype="float32")
+			index.reconstruct(i, v)
+			rep += v
+		cluster_lengths[c] = len(inds)
+		cluster_enc_scores[c] = enc_q.dot(rep.tolist())
+	dot_end = time.perf_counter()
+	print(f"Encrypted cluster representative computation time: {dot_end - dot_start:.6f} seconds")
+
+	# Decrypt cluster representative scores and choose top clusters
+	cluster_avgs = {}
+	dec_start = time.perf_counter()
+	for c, enc_score in cluster_enc_scores.items():
+		if enc_score == 0:
+			cluster_avgs[c] = 0.0
+			continue
+		try:
+			dec_val = enc_score.decrypt()
+		except Exception:
+			dec_val = ctx.decrypt(enc_score)
+		if isinstance(dec_val, (list, tuple, np.ndarray)):
+			raw_score = float(dec_val[0]) / 2
+		else:
+			raw_score = float(dec_val) / 2
+		cluster_avgs[c] = raw_score / max(1, cluster_lengths.get(c, 1))
+	dec_end = time.perf_counter()
+	print(f"Cluster representative decryption time: {dec_end - dec_start:.6f} seconds")
+
+	top_k = min(DEFAULT_TOP_CLUSTER, len(cluster_avgs))
+	sorted_clusters = sorted(cluster_avgs.items(), key=lambda x: x[1], reverse=True)
+	selected_clusters = [c for c, _ in sorted_clusters[:top_k]]
+	print(f"Selected clusters {selected_clusters} (scores: {[round(v, 4) for c, v in sorted_clusters[:top_k]]})")
+
+	# Build the masked query and W rows for selected clusters
+	q_block = feat[0].tolist()
+	q_mask = []
+	for _ in selected_clusters:
+		q_mask.extend(q_block)
+	enc_q_mask = ts.ckks_vector(ctx, q_mask)
+
+	selected_cluster_vectors = []
+	selected_cluster_indices = []
+	max_cluster_size = 0
+	for c in selected_clusters:
+		cluster_inds = cluster_meta["cluster_indices"].get(c, [])
+		cluster_vectors = []
+		for i in cluster_inds:
+			v = np.empty((index.d,), dtype="float32")
+			index.reconstruct(i, v)
+			cluster_vectors.append(v)
+		selected_cluster_vectors.append(cluster_vectors)
+		selected_cluster_indices.append(cluster_inds)
+		max_cluster_size = max(max_cluster_size, len(cluster_vectors))
+
+	W_rows = []
+	row_mapping = []
+	for row_idx in range(max_cluster_size):
+		row = []
+		row_indices = []
+		for cluster_idx, cluster_vectors in enumerate(selected_cluster_vectors):
+			if row_idx < len(cluster_vectors):
+				row.extend(cluster_vectors[row_idx].tolist())
+				row_indices.append(selected_cluster_indices[cluster_idx][row_idx])
+			else:
+				row.extend([0.0] * index.d)
+				row_indices.append(None)
+		W_rows.append(row)
+		row_mapping.append(row_indices)
+
+	# Compute encrypted scores for each row of W
+	row_enc_scores = []
+	for row in W_rows:
+		row_enc_scores.append(enc_q_mask.dot(row))
+
+	# Decrypt row scores and choose top rows
+	row_scores = []
+	for enc_score in row_enc_scores:
+		try:
+			dec_val = enc_score.decrypt()
+		except Exception:
+			dec_val = ctx.decrypt(enc_score)
+		if isinstance(dec_val, (list, tuple, np.ndarray)):
+			row_scores.append(float(dec_val[0]) / 2)
+		else:
+			row_scores.append(float(dec_val) / 2)
+
+	top_l = min(DEFAULT_TOP_L, len(row_scores))
+	sorted_rows = sorted(range(len(row_scores)), key=lambda x: row_scores[x], reverse=True)[:top_l]
+	print(f"Selected top rows {sorted_rows} (scores: {[round(row_scores[i], 4) for i in sorted_rows]})")
+
+	# Gather candidate indices from selected clusters and rows
+	candidate_ids = []
+	for row_idx in sorted_rows:
+		for cluster_idx, c in enumerate(selected_clusters):
+			idx = row_mapping[row_idx][cluster_idx]
+			if idx is not None:
+				candidate_ids.append((idx, c))
+
+	# Compute final cosine similarity for candidate indices and sort
+	candidate_scores = []
+	seen = set()
+	for idx, assigned_cluster in candidate_ids:
+		if idx in seen:
+			continue
+		seen.add(idx)
+		v = np.empty((index.d,), dtype="float32")
+		index.reconstruct(idx, v)
+		score = float(np.dot(v, feat[0]))
+		candidate_scores.append((score, idx, assigned_cluster))
+
+	candidate_scores.sort(key=lambda x: x[0], reverse=True)
+	final_candidates = candidate_scores[:k]
+
+	results = []
+	for score, idx, cluster in final_candidates:
+		meta = metadata[idx]
+		results.append(
+			{
+				"index": int(idx),
+				"label": meta.get("label"),
+				"dataset_idx": meta.get("dataset_idx"),
+				"file_name": meta.get("file_name"),
+				"score": float(score),
+				"clusters": selected_clusters,
+				"assigned_cluster": cluster,
+			}
+		)
+
+	end = time.perf_counter()
+	print(f"Total quick encrypted query time: {end - start:.6f} seconds")	
+	print("Top quick results:")
 	for r in results:
 		print(r)
 	return results
@@ -339,7 +524,8 @@ def query_index(
 	feat = normalize_vectors(feat.cpu().numpy().astype(np.float32))
 
 	if use_encryption:
-		return perform_encrypted_search(feat, index, metadata, k, cluster_meta_path)
+		# return perform_encrypted_search(feat, index, metadata, k, cluster_meta_path)
+		return perform_encrypted_search_quick(feat, index, metadata, k, cluster_meta_path)
 	else:
 		return perform_plaintext_search(feat, index, metadata, k, cluster_meta_path)
 

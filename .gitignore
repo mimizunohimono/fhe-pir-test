@@ -6,3 +6,4 @@ query/*
 *.pkl
 *.faiss
 scripts/__pycache__/*
+*.png
