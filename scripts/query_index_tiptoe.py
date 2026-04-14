@@ -13,7 +13,7 @@ import faiss
 import tenseal as ts
 from PIL import Image
 
-from utils import load_clip_model, normalize_vectors, create_ckks_context, split_and_encrypt_vector, encrypted_matmul_chunked, IS_DEBUG
+from utils import load_clip_model, normalize_vectors, create_ckks_context, split_and_encrypt_vector, encrypted_matmul_chunked, extract_tensor_from_model_output, IS_DEBUG
 
 DEFAULT_TOP_CLUSTER = 1
 DEFAULT_POLY_MOD_DEGREE = 8192

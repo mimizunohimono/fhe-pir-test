@@ -4,6 +4,7 @@ import numpy as np
 import torch
 import tenseal as ts
 from transformers import CLIPProcessor, CLIPModel
+from transformers.utils import logging as hf_logging
 from typing import List
 
 # TenSEAL CKKS defaults
@@ -17,11 +18,32 @@ IS_DEBUG = False
 def load_clip_model(device: str = "cpu"):
 	"""Load CLIP model and processor."""
 	model_name = "openai/clip-vit-base-patch32"
-	model = CLIPModel.from_pretrained(model_name)
-	processor = CLIPProcessor.from_pretrained(model_name, use_fast=True)
+
+	# Suppress HF model load reports for harmless unexpected keys.
+	hf_logging.set_verbosity_error()
+	model = CLIPModel.from_pretrained(model_name, ignore_mismatched_sizes=True)
+	processor = CLIPProcessor.from_pretrained(model_name, backend="torchvision")
+	hf_logging.set_verbosity_warning()
+
 	model.to(device)
 	model.eval()
 	return model, processor
+
+
+def extract_tensor_from_model_output(output):
+	"""Extract a torch tensor from HF model outputs or return the tensor directly."""
+	if isinstance(output, torch.Tensor):
+		return output
+	if hasattr(output, "cpu"):
+		return output
+
+	for attr in ("pooler_output", "image_embeds", "text_embeds", "last_hidden_state"):
+		if hasattr(output, attr):
+			candidate = getattr(output, attr)
+			if isinstance(candidate, torch.Tensor):
+				return candidate
+
+	raise ValueError(f"Unable to extract tensor from model output: {type(output)}")
 
 
 def normalize_vectors(vectors: np.ndarray) -> np.ndarray:

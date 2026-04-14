@@ -13,7 +13,7 @@ import tenseal as ts
 from PIL import Image
 import matplotlib.pyplot as plt
 
-from utils import load_clip_model, normalize_vectors, create_ckks_context, IS_DEBUG
+from utils import load_clip_model, normalize_vectors, create_ckks_context, extract_tensor_from_model_output, IS_DEBUG
 
 DEFAULT_TOP_K = 5
 
@@ -275,6 +275,7 @@ def query_index(
 		with torch.no_grad():
 			feat = model.get_image_features(pixel_values=pixel_values)
 
+	feat = extract_tensor_from_model_output(feat)
 	feat = normalize_vectors(feat.cpu().numpy().astype(np.float32))
 
 	if use_encryption:
