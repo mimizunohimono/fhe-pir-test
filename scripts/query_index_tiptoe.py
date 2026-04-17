@@ -13,7 +13,7 @@ import faiss
 import tenseal as ts
 from PIL import Image
 
-from utils import load_clip_model, normalize_vectors, create_ckks_context, split_and_encrypt_vector, encrypted_matmul_chunked, extract_tensor_from_model_output, IS_DEBUG
+from utils import load_clip_model, normalize_vectors, create_ckks_context, split_and_encrypt_vector, encrypted_matmul_chunked, extract_tensor_from_model_output, collect_query_images, IS_DEBUG
 
 DEFAULT_TOP_CLUSTER = 1
 DEFAULT_POLY_MOD_DEGREE = 8192
@@ -282,6 +282,8 @@ def perform_encrypted_search(
     else:
         result_index_list = [r["index"] for r in results]
         print(f"Top {k} results indices: {result_index_list}")
+        for r in results:
+            print(r)
     return results
 
 
@@ -349,6 +351,7 @@ def query_index(
         with torch.no_grad():
             feat = model.get_image_features(pixel_values=pixel_values)
 
+    feat = extract_tensor_from_model_output(feat)
     feat = normalize_vectors(feat.cpu().numpy().astype(np.float32))
     if IS_DEBUG:
         print(f"DEBUG: feat shape = {feat.shape}, feat[0] shape = {feat[0].shape if len(feat) > 0 else 'N/A'}")
@@ -366,6 +369,7 @@ def main() -> None:
     parser.add_argument("--meta-path", default="caltech_meta.pkl", help="Path to metadata")
     parser.add_argument("--query-text", help="Text query string")
     parser.add_argument("--query-image", help="Path to query image file")
+    parser.add_argument("--query-imagedir", help="Path to directory containing query jpg files")
     parser.add_argument("--k", type=int, default=5, help="Number of top results")
     parser.add_argument("--device", default="cpu", help="cpu or cuda")
     parser.add_argument(
@@ -377,6 +381,27 @@ def main() -> None:
     parser.add_argument("--umap-model-path", default="caltech_umap_model.pkl", help="Path to UMAP model")
 
     args = parser.parse_args()
+
+    if args.query_imagedir and args.query_image:
+        raise ValueError("Cannot provide both --query-image and --query-imagedir")
+    if args.query_imagedir and args.query_text:
+        raise ValueError("Cannot provide both --query-text and --query-imagedir")
+
+    if args.query_imagedir:
+        image_paths = collect_query_images(args.query_imagedir)
+        for image_path in image_paths:
+            print(f"\n=== Query image: {image_path} ===")
+            query_index(
+                args.index_path,
+                args.meta_path,
+                query_image_path=image_path,
+                k=args.k,
+                device=args.device,
+                use_encryption=args.encrypt_query,
+                cluster_meta_path=args.cluster_meta_path,
+                umap_model_path=args.umap_model_path,
+            )
+        return
 
     query_index(
         args.index_path,

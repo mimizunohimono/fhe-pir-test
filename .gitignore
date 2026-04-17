@@ -3,7 +3,12 @@ faiss/*
 logs/*
 pkl/*
 query/*
+query_images/*
 *.pkl
 *.faiss
 scripts/__pycache__/*
 *.png
+*.jpg
+*.jpeg
+*.log
+*.csv

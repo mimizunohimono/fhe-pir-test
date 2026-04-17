@@ -1,5 +1,6 @@
 """Shared utility functions for FAISS indexing and querying."""
 
+import os
 import numpy as np
 import torch
 import tenseal as ts
@@ -14,6 +15,20 @@ DEFAULT_TOP_CLUSTER = 1
 DEFAULT_TOP_K = 3
 IS_DEBUG = False
 # IS_DEBUG = True
+
+def collect_query_images(image_dir: str) -> List[str]:
+    """Collect direct jpg/jpeg files from a directory for batch querying."""
+    if not os.path.isdir(image_dir):
+        raise FileNotFoundError(f"Query image directory not found: {image_dir}")
+    images = [
+        os.path.join(image_dir, file_name)
+        for file_name in sorted(os.listdir(image_dir))
+        if os.path.isfile(os.path.join(image_dir, file_name))
+        and file_name.lower().endswith((".jpg", ".jpeg"))
+    ]
+    if not images:
+        raise FileNotFoundError(f"No jpg/jpeg files found in directory: {image_dir}")
+    return images
 
 def load_clip_model(device: str = "cpu"):
 	"""Load CLIP model and processor."""

@@ -13,7 +13,7 @@ import tenseal as ts
 from PIL import Image
 import matplotlib.pyplot as plt
 
-from utils import load_clip_model, normalize_vectors, create_ckks_context, extract_tensor_from_model_output, IS_DEBUG
+from utils import load_clip_model, normalize_vectors, create_ckks_context, extract_tensor_from_model_output, collect_query_images, IS_DEBUG
 
 DEFAULT_TOP_K = 5
 
@@ -291,6 +291,7 @@ def main() -> None:
 	parser.add_argument("--meta-path", default="caltech_meta.pkl", help="Path to metadata")
 	parser.add_argument("--query-text", help="Text query string")
 	parser.add_argument("--query-image", help="Path to query image file")
+	parser.add_argument("--query-imagedir", help="Path to directory containing query jpg files")
 	parser.add_argument("--k", type=int, default=5, help="Number of top results")
 	parser.add_argument("--hist-image", help="Path to save cosine similarity histogram image")
 	parser.add_argument("--device", default="cpu", help="cpu or cuda")
@@ -301,6 +302,26 @@ def main() -> None:
 	)
 
 	args = parser.parse_args()
+
+	if args.query_imagedir and args.query_image:
+		raise ValueError("Cannot provide both --query-image and --query-imagedir")
+	if args.query_imagedir and args.query_text:
+		raise ValueError("Cannot provide both --query-text and --query-imagedir")
+
+	if args.query_imagedir:
+		image_paths = collect_query_images(args.query_imagedir)
+		for image_path in image_paths:
+			print(f"\n=== Query image: {image_path} ===")
+			query_index(
+				args.index_path,
+				args.meta_path,
+				query_image_path=image_path,
+				k=args.k,
+				device=args.device,
+				use_encryption=args.encrypt_query,
+				hist_image=args.hist_image,
+			)
+		return
 
 	query_index(
 		args.index_path,
