@@ -12,3 +12,4 @@ scripts/__pycache__/*
 *.jpeg
 *.log
 *.csv
+*.txt
