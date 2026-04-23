@@ -6,14 +6,13 @@ import pickle
 import time
 from typing import Dict, List, Optional
 
-from functorch import dim
 import numpy as np
 import torch
 import faiss
 import tenseal as ts
 from PIL import Image
 
-from utils import load_clip_model, normalize_vectors, create_ckks_context, split_and_encrypt_vector, encrypted_matmul_chunked, extract_tensor_from_model_output, collect_query_images, IS_DEBUG
+from utils import load_clip_model, normalize_vectors, create_ckks_context, encrypted_matmul_chunked, split_and_encrypt_vector, extract_tensor_from_model_output, collect_query_images, convert_cluster_matrix, IS_DEBUG
 
 DEFAULT_TOP_CLUSTER = 1
 DEFAULT_POLY_MOD_DEGREE = 8192
@@ -174,87 +173,56 @@ def perform_encrypted_search(
     # Build W: encrypted matrix construction
     if IS_DEBUG:
         print("Creating TenSEAL CKKS context...")
+        
+    ## Query Start
     query_start = time.perf_counter()
-    ctx = create_ckks_context()
+    index_d = index.d
     all_clusters = list(cluster_meta["cluster_indices"].keys())
     cluster_to_block = {c: i for i, c in enumerate(all_clusters)}
-    cluster_vecs = []
-    cluster_globals = []
-    dim = index.d
-
-    max_cluster_size = 0
-    for c in all_clusters:
-        inds = cluster_meta["cluster_indices"].get(c, [])
-        vecs = []
-        for idx in inds:
-            try:
-                v = index.reconstruct(idx)
-            except Exception:
-                v = np.empty((dim,), dtype="float32")
-                index.reconstruct(idx, v)
-            vecs.append(v)
-        cluster_vecs.append(vecs)
-        cluster_globals.append(inds)
-        max_cluster_size = max(max_cluster_size, len(vecs))
-
-    # Build W: each row corresponds to a (cluster, dim) pair
-    W: List[float] = [[] for _ in range(max_cluster_size)]
-    for vecs in cluster_vecs:
-        for idx in range(max_cluster_size):
-            vec = vecs[idx] if idx < len(vecs) else np.zeros((dim,), dtype=np.float32)
-            W[idx] += vec.tolist()
-
-    # for vecs in cluster_vecs:
-    # 	for d in range(dim):
-    # 		row = []
-    # 		for i in range(max_cluster_size):
-    # 			if i < len(vecs):
-    # 				row.append(float(vecs[i][d]))
-    # 			else:
-    # 				row.append(0.0)
-    # 		W.append(row)
-
+    cluster_matrix, cluster_globals = convert_cluster_matrix(all_clusters, cluster_meta, index)
+    
     if IS_DEBUG:
-        print(f"Constructed padded matrix W with shape ({len(W)}, {len(W[0])}) for matmul")
+        print(f"Constructed padded matrix W with shape ({len(cluster_matrix)}, {len(cluster_matrix[0])}) for matmul")
     
     # For each selected cluster, prepare query and compute encrypted matmul
     slots = DEFAULT_POLY_MOD_DEGREE // 2    
     if IS_DEBUG:
-        print(f"DEBUG: Total mask size = {len(all_clusters) * dim}, slots = {slots}, dim = {dim}, num_clusters = {len(all_clusters)}")
+        print(f"DEBUG: Total mask size = {len(all_clusters) * index_d}, slots = {slots}, index_d = {index_d}, num_clusters = {len(all_clusters)}")
     
     scores = []
+    ctx = create_ckks_context()
     for c in selected_clusters:
         k_idx = cluster_to_block[c]
-        head = k_idx * dim
+        head = k_idx * index_d
         
         # Create query mask for this cluster
-        mask = [0.0] * (len(all_clusters) * dim)
-        mask[head : head + dim] = feat[0].tolist()
+        mask = [0.0] * (len(all_clusters) * index_d)
+        mask[head : head + index_d] = feat[0].tolist()
         
         # Split and encrypt the query mask
         dot_start = time.perf_counter()
         enc_vecs = split_and_encrypt_vector(mask, ctx, slots)
-        
         if IS_DEBUG:
-            print(f"DEBUG: Cluster {c}: mask updated [head={head}, head+dim={head+dim}], created {len(enc_vecs)} encrypted chunks")
+            print(f"DEBUG: Cluster {c}: mask updated [head={head}, head+index_d={head+index_d}], created {len(enc_vecs)} encrypted chunks")
         
         # Compute encrypted matmul
-        enc_prod_list = encrypted_matmul_chunked(enc_vecs, W, slots)
+        enc_prod_vec = encrypted_matmul_chunked(enc_vecs, cluster_matrix, slots)
         dot_end = time.perf_counter()
         print(f"Computed encrypted dot products for cluster {c} (chunked matmul): {dot_end - dot_start:.6f}")
 
         # Decrypted scores (one score per position in the cluster)
         dec_start = time.perf_counter()
-        dec_prod_list = [enc_prod.decrypt()[0] / 2 for enc_prod in enc_prod_list]
+        dec_prod = np.array([e.decrypt()[0] for e in enc_prod_vec], dtype=np.float32) / 2
+        # dec_prod = np.array(enc_prod_vec.decrypt(), dtype=np.float32) / 2
         dec_end = time.perf_counter()
-        print(f"Decrypted dot products for cluster {c} (one per position): {dec_end - dec_start:.6f} seconds")
+        print(f"Decrypted dot products for cluster {c} (one vector decrypt): {dec_end - dec_start:.6f} seconds")
         for idx, global_idx in enumerate(cluster_globals[k_idx]):
-            target_dec_prod = dec_prod_list[idx]
+            target_dec_prod = dec_prod[idx]
             scores.append((target_dec_prod, global_idx))
     
     # Sort and return top-k
     rank_k = k if k is not None else DEFAULT_TOP_K
-    scores.sort(key=lambda x: x[0], reverse=True)
+    scores.sort(key=lambda x: x[0], reverse=True)    
     score_topk = [f"{round(s[0], 4)}, {s[1]}" for s in scores[:rank_k]]
     print(f"Top {rank_k} scores (decrypted): {score_topk}")
     topk = scores[:rank_k]
