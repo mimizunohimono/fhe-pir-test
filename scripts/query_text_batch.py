@@ -7,15 +7,15 @@ import os
 import subprocess
 from typing import Any, Dict, List
 
+DEFAULT_CMD = "query_index_tiptoe.py"
 # CMD = "query_index_tiptoe.py"
-CMD = "query_index_average.py"
+# CMD = "query_index_average.py"
 DEFAULT_CSV_PATH = os.path.join("query", "query_text.csv")
-DEFAULT_SCRIPT_PATH = os.path.join("scripts", CMD)
+# DEFAULT_SCRIPT_PATH = os.path.join("scripts", CMD)
 
-
-def run_query_command(query: str, k: int, encrypt_query: bool) -> str:
+def run_query_command(query: str, k: int, encrypt_query: bool, script_path: str) -> str:
     """Run the CMD script for a single query and return captured output."""
-    cmd = ["python3", DEFAULT_SCRIPT_PATH, "--query-text", query, "--k", str(k)]
+    cmd = ["python3", script_path, "--query-text", query, "--k", str(k)]
     if encrypt_query:
         cmd.append("--encrypt-query")
 
@@ -52,10 +52,11 @@ def main() -> None:
     parser.add_argument("--csv-path", default=DEFAULT_CSV_PATH, help="Path to query_text.csv")
     parser.add_argument("--k", type=int, default=5, help="Number of top results")
     parser.add_argument("--encrypt-query", action="store_true", help="Add --encrypt-query to each query command")
+    parser.add_argument("--cmd", default=DEFAULT_CMD, help="Command script name (default: query_index_tiptoe.py)")
     parser.add_argument("--output-json", help="Optional path to save structured JSON output")
 
     args = parser.parse_args()
-
+    script_path = args.cmd
     queries = load_queries(args.csv_path)
     results: List[Dict[str, Any]] = []
 
@@ -66,7 +67,7 @@ def main() -> None:
         print(query)
         print("POSSIBLE_CATEGORIES:", possible_categories)
 
-        output = run_query_command(query, args.k, args.encrypt_query)
+        output = run_query_command(query, args.k, args.encrypt_query, script_path)
         print("=== RESULT ===")
         print(output)
 
