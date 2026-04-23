@@ -45,11 +45,11 @@ DEFAULT_TOP_K = 3
 DEBUG_MODE = False
 
 
-def _load_clip_model(device: str = "cpu"):
+def _load_clip_model(device: str = "cuda"):
 	"""Load CLIP model and processor."""
 	model_name = "openai/clip-vit-base-patch32"
 	model = CLIPModel.from_pretrained(model_name)
-	processor = CLIPProcessor.from_pretrained(model_name, use_fast=True)
+	processor = CLIPProcessor.from_pretrained(model_name)
 	model.to(device)
 	model.eval()
 	return model, processor
@@ -78,7 +78,7 @@ def build_index(
 	meta_path: str,
 	subset: Optional[int] = None,
 	batch_size: int = 32,
-	device: str = "cpu",
+	device: str = "cuda",
 	umap_3d: bool = False,
 	umap_path: str = "caltech_umap_3d.npy",
 	umap_dim: Optional[int] = None,
@@ -130,16 +130,18 @@ def build_index(
 
 	features_list: List[np.ndarray] = []
 	metadata: List[Dict] = []
+	
+	# Track statistics by category
+	category_counts: Dict[int, int] = {i: 0 for i in range(len(dataset.categories))}
+	total_successful = 0
 
 	def iter_images():
 		i = 0
 		caltech_path = "caltech101/101_ObjectCategories/"
-		category_index = -1
 		for idx, (img, label) in enumerate(dataset):	
+			# label is the category index, use it directly
+			category = dataset.categories[label]
 			label_idx = dataset.index[idx]
-			if label_idx == 1:
-				category_index += 1
-			category = dataset.categories[category_index]
 			file_name = caltech_path + category + "/" + "image_" + str(label_idx).zfill(4) + ".jpg"
 				
 			yield img, label, i, file_name
@@ -156,9 +158,28 @@ def build_index(
 			if len(batch_imgs) >= batch_size:
 				inputs = processor(images=batch_imgs, return_tensors="pt")
 				pixel_values = inputs["pixel_values"].to(device)
-				feats = model.get_image_features(pixel_values=pixel_values).cpu().numpy().astype(np.float32)
+				output = model.get_image_features(pixel_values=pixel_values)
+				# Ensure we get a 2D tensor (batch_size, embedding_dim)
+				if isinstance(output, torch.Tensor):
+					feats = output
+				else:
+					# For BaseModelOutputWithPooling, try to extract the image embeddings
+					if hasattr(output, 'image_embeddings'):
+						feats = output.image_embeddings
+					elif hasattr(output, 'pooler_output'):
+						feats = output.pooler_output
+					else:
+						# Fallback: try to get the output as a tensor
+						feats = torch.Tensor(output)
+				feats = feats.cpu().numpy().astype(np.float32)
+				if feats.ndim > 2:
+					# If still 3D, take the mean or first element across sequence dimension
+					feats = feats.reshape(feats.shape[0], -1) if feats.shape[0] == len(batch_imgs) else feats[:, 0, :]
 				feats = _normalize_vectors(feats)
 				features_list.append(feats.astype(np.float32))
+				# Count successful images by category
+				for meta in batch_meta:
+					category_counts[meta["label"]] += 1
 				metadata.extend(batch_meta)
 				batch_imgs = []
 				batch_meta = []
@@ -167,14 +188,48 @@ def build_index(
 		if batch_imgs:
 			inputs = processor(images=batch_imgs, return_tensors="pt")
 			pixel_values = inputs["pixel_values"].to(device)
-			feats = model.get_image_features(pixel_values=pixel_values).cpu().numpy().astype(np.float32)
+			output = model.get_image_features(pixel_values=pixel_values)
+			# Ensure we get a 2D tensor (batch_size, embedding_dim)
+			if isinstance(output, torch.Tensor):
+				feats = output
+			else:
+				# For BaseModelOutputWithPooling, try to extract the image embeddings
+				if hasattr(output, 'image_embeddings'):
+					feats = output.image_embeddings
+				elif hasattr(output, 'pooler_output'):
+					feats = output.pooler_output
+				else:
+					# Fallback: try to get the output as a tensor
+					feats = torch.Tensor(output)
+			feats = feats.cpu().numpy().astype(np.float32)
+			if feats.ndim > 2:
+				# If still 3D, take the mean or first element across sequence dimension
+				feats = feats.reshape(feats.shape[0], -1) if feats.shape[0] == len(batch_imgs) else feats[:, 0, :]
 			feats = _normalize_vectors(feats)
 			features_list.append(feats)
+			# Count successful images by category
+			for meta in batch_meta:
+				category_counts[meta["label"]] += 1
 			metadata.extend(batch_meta)
 
 	vectors = np.vstack(features_list).astype(np.float32)
 	dim = vectors.shape[1]
 	print(f"Built embeddings matrix {vectors.shape} (dim={dim})")
+	
+	# Print category statistics
+	total_successful = len(metadata)
+	print(f"\n=== Image Processing Statistics ===")
+	print(f"Total processed: {total_successful} / {total}")
+	print(f"Success rate: {total_successful / total * 100:.2f}%")
+	print(f"\nImages by category:")
+	categories_with_images = 0
+	for cat_idx in range(len(dataset.categories)):
+		count = category_counts[cat_idx]
+		if count > 0:
+			categories_with_images += 1
+			print(f"  {cat_idx:3d}. {dataset.categories[cat_idx]:30s}: {count:4d} images")
+	print(f"\nCategories with images: {categories_with_images} / {len(dataset.categories)}")
+	print(f"{'=' * 40}\n")
 
 	if umap_3d:
 		print("Computing 3D UMAP coordinates...")
@@ -297,7 +352,7 @@ def query_index(
 	meta_path: str,
 	query_text: str,
 	k: int = 5,
-	device: str = "cpu",
+	device: str = "cuda",
 	use_encryption: bool = False,
 	cluster_search_method: Optional[str] = None,
 	cluster_meta_path: str = "caltech_cluster_meta.pkl",
@@ -360,8 +415,20 @@ def query_index(
 	inputs = processor(text=[query_text], return_tensors="pt")
 	input_ids = inputs["input_ids"].to(device)
 	with torch.no_grad():
-		feat = model.get_text_features(input_ids=input_ids)
-	feat = _normalize_vectors(feat.cpu().numpy().astype(np.float32))
+		output = model.get_text_features(input_ids=input_ids)
+		if isinstance(output, torch.Tensor):
+			feat = output
+		else:
+			if hasattr(output, 'text_embeddings'):
+				feat = output.text_embeddings
+			elif hasattr(output, 'pooler_output'):
+				feat = output.pooler_output
+			else:
+				feat = torch.Tensor(output)
+		feat = feat.cpu().numpy().astype(np.float32)
+		if feat.ndim > 2:
+			feat = feat.reshape(feat.shape[0], -1) if feat.shape[0] == 1 else feat[:, 0, :]
+	feat = _normalize_vectors(feat)
 
 	cluster_top_k = DEFAULT_TOP_CLUSTER  # Number of top clusters to select
 	selected_clusters = None
@@ -814,7 +881,7 @@ def main() -> None:
 	parser.add_argument("--meta-path", default="caltech_meta.pkl")
 	parser.add_argument("--subset", type=int, help="Limit number of images (quick tests)")
 	parser.add_argument("--batch-size", type=int, default=32)
-	parser.add_argument("--device", default="cpu", help="cpu or cuda")
+	parser.add_argument("--device", default="cuda", help="cpu or cuda")
 	parser.add_argument("--query-text", help="Text query for query mode")
 	parser.add_argument("--k", type=int, default=5)
 	parser.add_argument(
