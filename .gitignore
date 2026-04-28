@@ -12,5 +12,4 @@ trash/*
 *.jpg
 *.jpeg
 *.log
-*.csv
 *.txt
