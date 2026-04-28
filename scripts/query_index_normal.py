@@ -25,6 +25,19 @@ def save_score_histogram(scores: List[float], hist_image_path: str) -> None:
 	plt.xlabel("Cosine similarity")
 	plt.ylabel("Count")
 	plt.grid(alpha=0.3)
+	
+	# Calculate statistics
+	scores_array = np.array(scores)
+	average = np.mean(scores_array)
+	variance = np.var(scores_array)
+	maximum = np.max(scores_array)
+	
+	# Display statistics as text box
+	stats_text = f"Average: {average:.6f}\nVariance: {variance:.6f}\nMax: {maximum:.6f}"
+	plt.text(0.98, 0.97, stats_text, transform=plt.gca().transAxes,
+	         fontsize=10, verticalalignment='top', horizontalalignment='right',
+	         bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))
+	
 	plt.tight_layout()
 	plt.savefig(hist_image_path, dpi=150)
 	plt.close()
@@ -174,19 +187,19 @@ def perform_encrypted_search(
 	# Sort and return top-k
 	scores.sort(key=lambda x: x[0], reverse=True)
 	
-	# Print top 10
-	if IS_DEBUG:
-		print(f"\nTotal scores computed: {len(scores)}")
-		print("\n=== Top 10 by cosine similarity ===")
-		for i, (val, idx) in enumerate(scores[:10], 1):
-			meta = metadata[idx]
-			print(f"{i:3d}. Score: {val:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
+	# # Print top 10
+	# if IS_DEBUG:
+	# 	print(f"\nTotal scores computed: {len(scores)}")
+	# 	print("\n=== Top 10 by cosine similarity ===")
+	# 	for i, (val, idx) in enumerate(scores[:10], 1):
+	# 		meta = metadata[idx]
+	# 		print(f"{i:3d}. Score: {val:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
 		
-		# Print bottom 10
-		print("\n=== Bottom 10 by cosine similarity ===")
-		for i, (val, idx) in enumerate(scores[-10::-1], 1):
-			meta = metadata[idx]
-			print(f"{i:3d}. Score: {val:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
+	# 	# Print bottom 10
+	# 	print("\n=== Bottom 10 by cosine similarity ===")
+	# 	for i, (val, idx) in enumerate(scores[-10::-1], 1):
+	# 		meta = metadata[idx]
+	# 		print(f"{i:3d}. Score: {val:.6f}, Index: {idx}, Label: {meta.get('label')}, File: {meta.get('file_name')}")
 	
 	topk = scores[:k]
 	results = []
@@ -307,12 +320,11 @@ def main() -> None:
 		raise ValueError("Cannot provide both --query-image and --query-imagedir")
 	if args.query_imagedir and args.query_text:
 		raise ValueError("Cannot provide both --query-text and --query-imagedir")
-
 	if args.query_imagedir:
 		image_paths = collect_query_images(args.query_imagedir)
 		for image_path in image_paths:
 			print(f"\n=== Query image: {image_path} ===")
-			query_index(
+			ret = query_index(
 				args.index_path,
 				args.meta_path,
 				query_image_path=image_path,
@@ -321,19 +333,19 @@ def main() -> None:
 				use_encryption=args.encrypt_query,
 				hist_image=args.hist_image,
 			)
-		return
-
-	query_index(
-		args.index_path,
-		args.meta_path,
-		query_text=args.query_text,
-		query_image_path=args.query_image,
-		k=args.k,
-		device=args.device,
-		use_encryption=args.encrypt_query,
-		hist_image=args.hist_image,
-	)
-
+	else:
+		ret = query_index(
+			args.index_path,
+			args.meta_path,
+			query_text=args.query_text,
+			query_image_path=args.query_image,
+			k=args.k,
+			device=args.device,
+			use_encryption=args.encrypt_query,
+			hist_image=args.hist_image,
+		)
+	for r in ret:
+		print(r)
 
 if __name__ == "__main__":
 	main()
