@@ -145,3 +145,18 @@ python ./scripts/query_text_batch.py --cmd query_index_normal.py
 - **GPU acceleration**: If you have CUDA-compatible GPU and PyTorch, pass `--device cuda` to speed up embedding computation
 - **Encryption overhead**: Using `--encrypt-query` adds computational overhead for homomorphic encryption
 - **Default paths**: Default index and metadata paths are `caltech_index.faiss` and `caltech_meta.pkl`
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+### Dependencies Licenses
+
+This project uses the following open-source libraries:
+- **FAISS** - MIT License
+- **CLIP** - MIT License
+- **TenSEAL** - Apache 2.0 License
+- **PyTorch** - BSD License
+- **torchvision** - BSD License
+- **scikit-learn** - BSD License
+- **UMAP** - BSD License
