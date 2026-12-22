@@ -13,7 +13,7 @@ from tqdm import tqdm
 from sklearn.cluster import KMeans
 from umap import UMAP
 
-from utils import load_clip_model, normalize_vectors
+from utils import extract_tensor_from_model_output, load_clip_model, normalize_vectors
 
 OUTPUT_FAISS = "faiss/"
 OUTPUT_PKL = "pkl/"
@@ -103,7 +103,8 @@ def build_index(
 			if len(batch_imgs) >= batch_size:
 				inputs = processor(images=batch_imgs, return_tensors="pt")
 				pixel_values = inputs["pixel_values"].to(device)
-				feats = model.get_image_features(pixel_values=pixel_values).cpu().numpy().astype(np.float32)
+				feats = model.get_image_features(pixel_values=pixel_values)
+				feats = extract_tensor_from_model_output(feats).cpu().numpy().astype(np.float32)
 				feats = normalize_vectors(feats)
 				features_list.append(feats.astype(np.float32))
 				metadata.extend(batch_meta)
@@ -114,7 +115,8 @@ def build_index(
 		if batch_imgs:
 			inputs = processor(images=batch_imgs, return_tensors="pt")
 			pixel_values = inputs["pixel_values"].to(device)
-			feats = model.get_image_features(pixel_values=pixel_values).cpu().numpy().astype(np.float32)
+			feats = model.get_image_features(pixel_values=pixel_values)
+			feats = extract_tensor_from_model_output(feats).cpu().numpy().astype(np.float32)
 			feats = normalize_vectors(feats)
 			features_list.append(feats)
 			metadata.extend(batch_meta)
