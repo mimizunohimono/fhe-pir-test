@@ -333,6 +333,8 @@ def main() -> None:
 				use_encryption=args.encrypt_query,
 				hist_image=args.hist_image,
 			)
+			for r in ret:
+				print(r)
 	else:
 		ret = query_index(
 			args.index_path,
@@ -344,8 +346,8 @@ def main() -> None:
 			use_encryption=args.encrypt_query,
 			hist_image=args.hist_image,
 		)
-	for r in ret:
-		print(r)
+		for r in ret:
+			print(r)
 
 if __name__ == "__main__":
 	main()
