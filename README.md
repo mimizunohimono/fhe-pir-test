@@ -37,14 +37,15 @@ pip install -r requirements.txt
 Build a FAISS index from Caltech-101 dataset using CLIP embeddings. The dataset is downloaded into `--root` if it is not already there:
 
 ```bash
-python ./scripts/build_index.py --root . --index-path caltech_index.faiss --meta-path caltech_meta.pkl --subset 200
+python ./scripts/build_index.py --root . --index-path caltech_index.faiss --meta-path caltech_meta.pkl --subset 200 --umap-dim 5 --n-clusters 5
 ```
 
 **Options:**
 - `--subset NUM` - Limit to NUM images for quick testing (remove for full dataset)
 - `--device cuda` - Use GPU if available
 - `--umap-3d` - Compute 3D UMAP coordinates
-- `--n-clusters NUM` - Number of clusters for hierarchical clustering
+- `--umap-dim NUM` - UMAP dimensionality used for clustering (required for Steps 3-5)
+- `--n-clusters NUM` - Number of clusters (required for Steps 3-5; increase it for the full dataset)
 - `--batch-size NUM` - Batch size for embedding computation (default: 32)
 
 ### Step 2: Query with Normal (Global) Search
