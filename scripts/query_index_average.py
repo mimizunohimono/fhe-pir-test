@@ -204,9 +204,9 @@ def perform_encrypted_search(
         except Exception:
             dec_avg = ctx.decrypt(enc_avg)
         if isinstance(dec_avg, (list, tuple, np.ndarray)):
-            val = float(dec_avg[0]) / 2  # CKKS scaling
+            val = float(dec_avg[0])
         else:
-            val = float(dec_avg) / 2
+            val = float(dec_avg)
         cluster_averages[c] = val
     dec_end = time.perf_counter()
     print(f"Decryption time (s): {dec_end - dec_start:.6f}")
@@ -263,8 +263,8 @@ def perform_encrypted_search(
 
         # Decrypted scores (one score per position in the cluster)
         dec_start = time.perf_counter()
-        dec_prod = np.array([e.decrypt()[0] for e in enc_prod_vec], dtype=np.float32) / 2
-        # dec_prod = np.array(enc_prod_vec.decrypt(), dtype=np.float32) / 2
+        dec_prod = np.array([e.decrypt()[0] for e in enc_prod_vec], dtype=np.float32)
+        # dec_prod = np.array(enc_prod_vec.decrypt(), dtype=np.float32)
         dec_end = time.perf_counter()
         print(f"Decrypted dot products for cluster {c} (one vector decrypt): {dec_end - dec_start:.6f} seconds")
         for idx, global_idx in enumerate(cluster_globals[k_idx]):
@@ -370,9 +370,9 @@ def perform_encrypted_search_quick(
         except Exception:
             dec_val = ctx.decrypt(enc_score)
         if isinstance(dec_val, (list, tuple, np.ndarray)):
-            raw_score = float(dec_val[0]) / 2
+            raw_score = float(dec_val[0])
         else:
-            raw_score = float(dec_val) / 2
+            raw_score = float(dec_val)
         cluster_avgs[c] = raw_score / max(1, cluster_lengths.get(c, 1))
     top_k = min(DEFAULT_TOP_CLUSTER, len(cluster_avgs))
     sorted_clusters = sorted(cluster_avgs.items(), key=lambda x: x[1], reverse=True)
@@ -413,7 +413,7 @@ def perform_encrypted_search_quick(
 
     # Decrypted scores (one score per position in the cluster)
     dec_start = time.perf_counter()
-    dec_prod = np.array([e.decrypt()[0] for e in enc_prod_vec], dtype=np.float32) / 2
+    dec_prod = np.array([e.decrypt()[0] for e in enc_prod_vec], dtype=np.float32)
     dec_end = time.perf_counter()
     print(f"Decrypted dot products for cluster {c} (one vector decrypt): {dec_end - dec_start:.6f} seconds")
     scores = []

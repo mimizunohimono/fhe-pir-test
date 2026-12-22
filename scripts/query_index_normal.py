@@ -159,7 +159,7 @@ def perform_encrypted_search(
 	
 	if hasattr(enc_dot_list, "decrypt") and not isinstance(enc_dot_list, list):
 		# Matmul result: decrypt once to get all scores
-		dec_array = np.array(enc_dot_list.decrypt(), dtype=np.float32) / 2
+		dec_array = np.array(enc_dot_list.decrypt(), dtype=np.float32)
 		print(f"Decrypted {len(dec_array)} scores (matmul) in {time.perf_counter() - dec_start:.6f} seconds")
 		for i, val_raw in zip(selected_indices, dec_array):
 			scores.append((float(val_raw), i))
@@ -172,9 +172,9 @@ def perform_encrypted_search(
 			except Exception:
 				dec = ctx.decrypt(enc_dot)
 			if isinstance(dec, (list, tuple, np.ndarray)):
-				val_raw = float(dec[0] / 2)
+				val_raw = float(dec[0])
 			else:
-				val_raw = float(dec / 2)
+				val_raw = float(dec)
 			scores.append((val_raw, i))
 	dec_end = time.perf_counter()
 	print(f"Decrypted scores for {len(scores)} (s): {dec_end - dec_start:.6f}")

@@ -73,8 +73,14 @@ def create_ckks_context(
     coeff_mod_bit_sizes: List[int] = DEFAULT_COEFF_MOD_BIT_SIZES,
 ) -> ts.Context:
     """Create and return a TenSEAL CKKS context."""
-    ctx = ts.context(ts.SCHEME_TYPE.CKKS, poly_mod_degree, coeff_mod_bit_sizes)
-    ctx.global_scale = 2 ** 45
+    # Pass coeff_mod_bit_sizes by keyword: the third positional argument is plain_modulus.
+    ctx = ts.context(
+        ts.SCHEME_TYPE.CKKS,
+        poly_mod_degree,
+        coeff_mod_bit_sizes=coeff_mod_bit_sizes,
+    )
+    # The scale must match the 40-bit intermediate primes so rescaling preserves values.
+    ctx.global_scale = 2 ** 40
     ctx.generate_galois_keys()
     ctx.generate_relin_keys()
     return ctx

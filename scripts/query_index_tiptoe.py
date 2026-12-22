@@ -212,8 +212,8 @@ def perform_encrypted_search(
 
         # Decrypted scores (one score per position in the cluster)
         dec_start = time.perf_counter()
-        dec_prod = np.array([e.decrypt()[0] for e in enc_prod_vec], dtype=np.float32) / 2
-        # dec_prod = np.array(enc_prod_vec.decrypt(), dtype=np.float32) / 2
+        dec_prod = np.array([e.decrypt()[0] for e in enc_prod_vec], dtype=np.float32)
+        # dec_prod = np.array(enc_prod_vec.decrypt(), dtype=np.float32)
         dec_end = time.perf_counter()
         print(f"Decrypted dot products for cluster {c} (one vector decrypt): {dec_end - dec_start:.6f} seconds")
         for idx, global_idx in enumerate(cluster_globals[k_idx]):
