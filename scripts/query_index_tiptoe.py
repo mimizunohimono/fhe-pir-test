@@ -108,11 +108,10 @@ def perform_plaintext_search(
             "assigned_cluster": cluster,
         }
         results.append(result)
-    if IS_DEBUG:
-        print("Top results:")
-        for r in results:
-            print(r)
-        return results
+    print("Top results:")
+    for r in results:
+        print(r)
+    return results
 
 
 def perform_encrypted_search(
