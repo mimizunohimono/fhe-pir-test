@@ -5,6 +5,7 @@ import csv
 import json
 import os
 import subprocess
+import sys
 from typing import Any, Dict, List
 
 DEFAULT_CMD = "query_index_tiptoe.py"
@@ -15,7 +16,7 @@ DEFAULT_CSV_PATH = os.path.join("query", "query_text.csv")
 
 def run_query_command(query: str, k: int, encrypt_query: bool, script_path: str) -> str:
     """Run the CMD script for a single query and return captured output."""
-    cmd = ["python3", script_path, "--query-text", query, "--k", str(k)]
+    cmd = [sys.executable, script_path, "--query-text", query, "--k", str(k)]
     if encrypt_query:
         cmd.append("--encrypt-query")
 
@@ -27,6 +28,16 @@ def run_query_command(query: str, k: int, encrypt_query: bool, script_path: str)
             f"stderr:\n{result.stderr}"
         )
     return result.stdout.strip()
+
+
+def resolve_script_path(cmd: str) -> str:
+    """Return cmd if it is an existing path, otherwise look for it next to this file."""
+    if os.path.isfile(cmd):
+        return cmd
+    script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), cmd)
+    if not os.path.isfile(script_path):
+        raise FileNotFoundError(f"Query script not found: {cmd}")
+    return script_path
 
 
 def load_queries(csv_path: str) -> List[Dict[str, str]]:
@@ -56,7 +67,7 @@ def main() -> None:
     parser.add_argument("--output-json", help="Optional path to save structured JSON output")
 
     args = parser.parse_args()
-    script_path = args.cmd
+    script_path = resolve_script_path(args.cmd)
     queries = load_queries(args.csv_path)
     results: List[Dict[str, Any]] = []
 
