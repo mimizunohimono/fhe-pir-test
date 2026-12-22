@@ -15,8 +15,6 @@ from PIL import Image
 from utils import load_clip_model, normalize_vectors, create_ckks_context, extract_tensor_from_model_output, collect_query_images, split_and_encrypt_vector, encrypted_matmul_chunked, convert_cluster_matrix, IS_DEBUG, DEFAULT_POLY_MOD_DEGREE
 
 DEFAULT_TOP_CLUSTER = 3
-DEFAULT_TOP_K = 50
-DEFAULT_TOP_L = 5
 
 def perform_plaintext_search(
     feat: np.ndarray,
@@ -272,11 +270,10 @@ def perform_encrypted_search(
             scores.append((target_dec_prod, global_idx))
     # Sort and return top-k
     scores.sort(key=lambda x: x[0], reverse=True)
-    rank_k = DEFAULT_TOP_K
-    score_topk = [f"{round(s[0], 4)}, {s[1]}" for s in scores[:rank_k]]
+    score_topk = [f"{round(s[0], 4)}, {s[1]}" for s in scores[:k]]
     if IS_DEBUG:
-        print(f"Top {rank_k} scores (decrypted): {score_topk}")
-    topk = scores[:rank_k]
+        print(f"Top {k} scores (decrypted): {score_topk}")
+    topk = scores[:k]
 
     results = []
     for val, idx in topk:
@@ -383,7 +380,6 @@ def perform_encrypted_search_quick(
         print(f"Selected clusters {selected_clusters} (scores: {[round(v, 4) for c, v in sorted_clusters[:top_k]]})")
     
     # Step3. Dot product with masked query rows and cluster members
-    dot_start = time.perf_counter()
 
     # For each selected cluster, prepare query and compute encrypted matmul
     index_d = index.d
@@ -394,51 +390,49 @@ def perform_encrypted_search_quick(
     if IS_DEBUG:
         print(f"Constructed padded matrix W with shape ({len(cluster_matrix)}, {len(cluster_matrix[0])}) for matmul")
         print(f"DEBUG: Total mask size = {len(all_clusters) * index_d}, slots = {slots}, index_d = {index_d}, num_clusters = {len(all_clusters)}")
-    
-    
-    ## Set up the query mask for the selected clusters    
-    mask = [0.0] * (len(all_clusters) * index_d)
+
+    # Query each selected cluster separately. A single mask covering several clusters
+    # would add together the scores of the members that share a row of cluster_matrix.
+    scores = []
     for c in selected_clusters:
         k_idx = cluster_to_block[c]
         head = k_idx * index_d
+        mask = [0.0] * (len(all_clusters) * index_d)
         mask[head : head + index_d] = feat[0].tolist()
-    
-    ## Encrypt the query mask in chunks
-    enc_vecs = split_and_encrypt_vector(mask, ctx, slots)
 
-    # Compute encrypted_vecs x cluster_matrix to get encrypted scores for all members of selected clusters
-    enc_prod_vec = encrypted_matmul_chunked(enc_vecs, cluster_matrix, slots)
-    dot_end = time.perf_counter()
-    print(f"Step.3 Computed encrypted dot products for cluster {c} (chunked matmul): {dot_end - dot_start:.6f}")
+        # Encrypt the query mask in chunks and score every row of the matrix
+        dot_start = time.perf_counter()
+        enc_vecs = split_and_encrypt_vector(mask, ctx, slots)
+        enc_prod_vec = encrypted_matmul_chunked(enc_vecs, cluster_matrix, slots)
+        dot_end = time.perf_counter()
+        print(f"Step.3 Computed encrypted dot products for cluster {c} (chunked matmul): {dot_end - dot_start:.6f}")
 
-    # Decrypted scores (one score per position in the cluster)
-    dec_start = time.perf_counter()
-    dec_prod = np.array([e.decrypt()[0] for e in enc_prod_vec], dtype=np.float32)
-    dec_end = time.perf_counter()
-    print(f"Decrypted dot products for cluster {c} (one vector decrypt): {dec_end - dec_start:.6f} seconds")
-    scores = []
-    for idx, global_idx in enumerate(cluster_globals[k_idx]):
-        target_dec_prod = dec_prod[idx]
-        scores.append((target_dec_prod, global_idx))
-    top_l = min(DEFAULT_TOP_L, len(scores))
-    sorted_indices = sorted(range(len(scores)), key=lambda x: scores[x], reverse=True)[:top_l]
-    if IS_DEBUG:
-        print(f"scores: {scores[0:5]}...")
-        print(f"Selected top indices {sorted_indices} (scores: {[round(scores[i][0], 4) for i in sorted_indices]})")
-    result_indices = [(cluster_globals[c][i], scores[i][0]) for i in sorted_indices for c in selected_clusters]
-    print(f"Top {top_l} candidate indices and scores: {result_indices}")
+        # Decrypt one score per row; rows past the cluster size are zero padding
+        dec_start = time.perf_counter()
+        dec_prod = [float(e.decrypt()[0]) for e in enc_prod_vec]
+        dec_end = time.perf_counter()
+        print(f"Decrypted dot products for cluster {c}: {dec_end - dec_start:.6f} seconds")
+        for row_idx, global_idx in enumerate(cluster_globals[k_idx]):
+            scores.append((dec_prod[row_idx], global_idx, c))
+
+    # Rank the members of all selected clusters together
+    scores.sort(key=lambda x: x[0], reverse=True)
     results = []
-    for result_idx, result_score in result_indices:
-        meta = metadata[result_idx]
+    for score, idx, cluster in scores[:k]:
+        meta = metadata[idx]
         result = {
-            "index": int(result_idx),
+            "index": int(idx),
             "label": meta.get("label"),
             "dataset_idx": meta.get("dataset_idx"),
             "file_name": meta.get("file_name"),
-            "score": float(result_score),
-            "clusters": selected_clusters
+            "score": score,
+            "clusters": selected_clusters,
+            "assigned_cluster": cluster,
         }
         results.append(result)
+    end = time.perf_counter()
+    print(f"Total encrypted query time: {end - start:.6f} seconds")
+    print("Top results (decrypted scores):")
     for r in results:
         print(r)
     return results
