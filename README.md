@@ -34,7 +34,7 @@ pip install -r requirements.txt
 
 ### Step 1: Build Index
 
-Build a FAISS index from Caltech-101 dataset using CLIP embeddings:
+Build a FAISS index from Caltech-101 dataset using CLIP embeddings. The dataset is downloaded into `--root` if it is not already there:
 
 ```bash
 python ./scripts/build_index.py --root . --index-path caltech_index.faiss --meta-path caltech_meta.pkl --subset 200

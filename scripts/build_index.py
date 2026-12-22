@@ -62,11 +62,9 @@ def build_index(
 	- Builds and saves FAISS index.
 	"""
 	print(f"Loading Caltech-101 dataset into {root} (download if needed)")
-	if not os.path.exists(root):
-		os.makedirs(root)
-		dataset = Caltech101(root=root, download=True)
-	else:
-		dataset = Caltech101(root=root, download=False)
+	os.makedirs(root, exist_ok=True)
+	# torchvision skips the download when the dataset is already present.
+	dataset = Caltech101(root=root, download=True)
 	total = len(dataset)
 	if subset is not None:
 		total = min(total, int(subset))
