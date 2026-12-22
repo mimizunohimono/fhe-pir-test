@@ -156,6 +156,7 @@ This project uses the following open-source libraries:
 - **FAISS** - MIT License
 - **CLIP** - MIT License
 - **TenSEAL** - Apache 2.0 License
+- **Matplotlib** - Matplotlib License (BSD-compatible)
 - **PyTorch** - BSD License
 - **torchvision** - BSD License
 - **scikit-learn** - BSD License

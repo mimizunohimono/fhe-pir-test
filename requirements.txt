@@ -10,3 +10,4 @@ scipy
 umap-learn
 scikit-learn
 tenseal
+matplotlib
