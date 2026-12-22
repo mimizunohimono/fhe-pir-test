@@ -209,6 +209,7 @@ def build_index(
 				sub_index = faiss.IndexFlatIP(dim)
 				sub_index.add(subvecs.astype(np.float32))
 				cluster_file = OUTPUT_FAISS + f"{os.path.splitext(index_path)[0]}.cluster{cid}.faiss"
+				os.makedirs(os.path.dirname(cluster_file), exist_ok=True)
 				faiss.write_index(sub_index, cluster_file)
 				cluster_index_files[cid] = cluster_file
 
