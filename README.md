@@ -159,6 +159,9 @@ python ./scripts/query_text_batch.py --cmd query_index_normal.py
 - `--encrypt-query` - Add encryption to all queries
 - `--k NUM` - Number of top results (default: 5)
 - `--output-json PATH` - Save results as JSON (optional)
+- `--index-path PATH`, `--meta-path PATH` - Index and metadata to query
+- `--cluster-meta-path PATH` - Cluster metadata to use (Tiptoe and average only)
+- `--umap-model-path PATH` - UMAP model to use (Tiptoe only)
 
 ## Notes
 

@@ -14,9 +14,13 @@ DEFAULT_CMD = "query_index_tiptoe.py"
 DEFAULT_CSV_PATH = os.path.join("query", "query_text.csv")
 # DEFAULT_SCRIPT_PATH = os.path.join("scripts", CMD)
 
-def run_query_command(query: str, k: int, encrypt_query: bool, script_path: str) -> str:
+# Options forwarded to the query script only when they are given.
+PATH_OPTIONS = ("--index-path", "--meta-path", "--cluster-meta-path", "--umap-model-path")
+
+
+def run_query_command(query: str, k: int, encrypt_query: bool, script_path: str, path_args: List[str]) -> str:
     """Run the CMD script for a single query and return captured output."""
-    cmd = [sys.executable, script_path, "--query-text", query, "--k", str(k)]
+    cmd = [sys.executable, script_path, "--query-text", query, "--k", str(k), *path_args]
     if encrypt_query:
         cmd.append("--encrypt-query")
 
@@ -65,8 +69,17 @@ def main() -> None:
     parser.add_argument("--encrypt-query", action="store_true", help="Add --encrypt-query to each query command")
     parser.add_argument("--cmd", default=DEFAULT_CMD, help="Command script name (default: query_index_tiptoe.py)")
     parser.add_argument("--output-json", help="Optional path to save structured JSON output")
+    parser.add_argument("--index-path", help="FAISS index passed to the query script")
+    parser.add_argument("--meta-path", help="Image metadata passed to the query script")
+    parser.add_argument("--cluster-meta-path", help="Cluster metadata passed to the query script (tiptoe, average)")
+    parser.add_argument("--umap-model-path", help="UMAP model passed to the query script (tiptoe)")
 
     args = parser.parse_args()
+    path_args: List[str] = []
+    for option in PATH_OPTIONS:
+        value = getattr(args, option[2:].replace("-", "_"))
+        if value is not None:
+            path_args += [option, value]
     script_path = resolve_script_path(args.cmd)
     queries = load_queries(args.csv_path)
     results: List[Dict[str, Any]] = []
@@ -78,7 +91,7 @@ def main() -> None:
         print(query)
         print("POSSIBLE_CATEGORIES:", possible_categories)
 
-        output = run_query_command(query, args.k, args.encrypt_query, script_path)
+        output = run_query_command(query, args.k, args.encrypt_query, script_path, path_args)
         print("=== RESULT ===")
         print(output)
 
