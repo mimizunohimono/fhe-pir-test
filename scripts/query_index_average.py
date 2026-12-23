@@ -158,6 +158,7 @@ def perform_encrypted_search(
         print("Creating TenSEAL CKKS context...")
     query_start = time.perf_counter()
     ctx = create_ckks_context()
+    
     enc_start = time.perf_counter()
     enc_q = ts.ckks_vector(ctx, feat[0])
     enc_end = time.perf_counter()
@@ -222,7 +223,6 @@ def perform_encrypted_search(
             idx_to_cluster[idx] = c
             
     ## Query Start
-    # query_start = time.perf_counter()
     index_d = index.d
     all_clusters = list(cluster_meta["cluster_indices"].keys())
     cluster_to_block = {c: i for i, c in enumerate(all_clusters)}
@@ -435,67 +435,6 @@ def perform_encrypted_search_quick(
     for r in results:
         print(r)
     return results
-    # # Gather candidate indices from selected clusters and rows
-    # candidate_ids = []
-    # row_mapping = []
-    # max_cluster_size = DEFAULT_TOP_CLUSTER
-    # selected_cluster_vectors = []
-    # for row_idx in range(max_cluster_size):        
-    #     row_indices = []
-    #     for cluster_idx, cluster_vectors in enumerate(selected_cluster_vectors):
-    #         if row_idx < len(cluster_vectors):                
-    #             row_indices.append(selected_cluster_indices[cluster_idx][row_idx])
-    #         else:
-    #             row_indices.append(None)
-    #     row_mapping.append(row_indices)
-    # for row_idx in sorted_scores:
-    #     for cluster_idx, c in enumerate(selected_clusters):
-    #         idx = row_mapping[row_idx][cluster_idx]
-    #         if idx is not None:
-    #             candidate_ids.append((idx, c))
-
-    # # Compute final cosine similarity for candidate indices and sort
-    # candidate_scores = []
-    # seen = set()
-    # for idx, assigned_cluster in candidate_ids:
-    #     if idx in seen:
-    #         continue
-    #     seen.add(idx)
-    #     v = np.empty((index.d,), dtype="float32")
-    #     index.reconstruct(idx, v)
-    #     score = float(np.dot(v, feat[0]))
-    #     candidate_scores.append((score, idx, assigned_cluster))
-
-    # candidate_scores.sort(key=lambda x: x[0], reverse=True)
-    # final_candidates = candidate_scores[:k]
-    # indexscore_end = time.perf_counter()
-    # print(f"Step.4 Compute and decrypt index scores (s): {indexscore_end - indexscore_start:.6f}")
-    # results = []
-    
-    # for score, idx, cluster in final_candidates:
-    #     meta = metadata[idx]
-    #     results.append(
-    #         {
-    #             "index": int(idx),
-    #             "label": meta.get("label"),
-    #             "dataset_idx": meta.get("dataset_idx"),
-    #             "file_name": meta.get("file_name"),
-    #             "score": float(score),
-    #             "clusters": selected_clusters,
-    #             "assigned_cluster": cluster,
-    #         }
-    #       )
-    # end = time.perf_counter()
-    # print(f"Total quick encrypted query time (s): {end - start:.6f}")
-    # if IS_DEBUG:
-    #     for r in results:
-    #         print(r)
-    # else:
-    #     result_index_list = [r["index"] for r in results]
-    #     print(f"Top {k} results indices: {result_index_list}")
-    #     for r in results:
-    #         print(r)
-    # return results
 
 def query_index(
     index_path: str,
