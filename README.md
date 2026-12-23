@@ -37,15 +37,15 @@ pip install -r requirements.txt
 Build a FAISS index from Caltech-101 dataset using CLIP embeddings. The dataset is downloaded into `--root` if it is not already there:
 
 ```bash
-python ./scripts/build_index.py --root . --index-path caltech_index.faiss --meta-path caltech_meta.pkl --subset 200 --umap-dim 5 --n-clusters 5
+python ./scripts/build_index.py --root . --index-path caltech_index.faiss --meta-path caltech_meta.pkl --umap-dim 2 --n-clusters 100 --max-cluster-size 50
 ```
 
 **Options:**
-- `--subset NUM` - Limit to NUM images for quick testing (remove for full dataset)
+- `--subset NUM` - Limit to NUM images for quick testing (default: full dataset)
 - `--device cuda` - Use GPU if available
 - `--umap-3d` - Compute 3D UMAP coordinates
 - `--umap-dim NUM` - UMAP dimensionality used for clustering (required for Steps 3-5)
-- `--n-clusters NUM` - Number of clusters (required for Steps 3-5; increase it for the full dataset)
+- `--n-clusters NUM` - Number of clusters (required for Steps 3-5; use a small value such as 5 with `--subset 200`)
 - `--max-cluster-size NUM` - Split clusters larger than this
 - `--cluster-meta-path PATH` - Where to save cluster metadata (default: caltech_cluster_meta.pkl)
 - `--umap-model-path PATH` - Where to save the UMAP model (default: caltech_umap_model.pkl)
@@ -57,13 +57,13 @@ python ./scripts/build_index.py --root . --index-path caltech_index.faiss --meta
 Reuse the embeddings of an existing index and save each clustering under its own paths:
 
 ```bash
-python ./scripts/build_index.py --reuse-index --index-path caltech_index.faiss --umap-dim 2 --n-clusters 100 --max-cluster-size 50 --cluster-meta-path runs/c100/cluster.pkl --umap-model-path runs/c100/umap.pkl
+python ./scripts/build_index.py --reuse-index --index-path caltech_index.faiss --umap-dim 2 --n-clusters 20 --cluster-meta-path runs/c20/cluster.pkl --umap-model-path runs/c20/umap.pkl
 ```
 
 Then pass the same paths when querying:
 
 ```bash
-python ./scripts/query_index_tiptoe.py --query-text "a dog" --cluster-meta-path runs/c100/cluster.pkl --umap-model-path runs/c100/umap.pkl
+python ./scripts/query_index_tiptoe.py --query-text "a dog" --cluster-meta-path runs/c20/cluster.pkl --umap-model-path runs/c20/umap.pkl
 ```
 
 Run the build and the queries from the same directory, because cluster file locations are stored as relative paths.
@@ -165,7 +165,7 @@ python ./scripts/query_text_batch.py --cmd query_index_normal.py
 
 ## Notes
 
-- **Full vs. subset mode**: For meaningful results, build the index using the full Caltech-101 dataset by removing `--subset`
+- **Full vs. subset mode**: For meaningful results, build the index from the full Caltech-101 dataset (without `--subset`)
 - **GPU acceleration**: If you have CUDA-compatible GPU and PyTorch, pass `--device cuda` to speed up embedding computation
 - **Encryption overhead**: Using `--encrypt-query` adds computational overhead for homomorphic encryption
 - **Default paths**: Default index and metadata paths are `caltech_index.faiss` and `caltech_meta.pkl`
