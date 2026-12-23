@@ -46,7 +46,27 @@ python ./scripts/build_index.py --root . --index-path caltech_index.faiss --meta
 - `--umap-3d` - Compute 3D UMAP coordinates
 - `--umap-dim NUM` - UMAP dimensionality used for clustering (required for Steps 3-5)
 - `--n-clusters NUM` - Number of clusters (required for Steps 3-5; increase it for the full dataset)
+- `--max-cluster-size NUM` - Split clusters larger than this
+- `--cluster-meta-path PATH` - Where to save cluster metadata (default: caltech_cluster_meta.pkl)
+- `--umap-model-path PATH` - Where to save the UMAP model (default: caltech_umap_model.pkl)
+- `--reuse-index` - Redo only the clustering, using the embeddings already stored in `--index-path`
 - `--batch-size NUM` - Batch size for embedding computation (default: 32)
+
+**Trying other cluster settings:**
+
+Reuse the embeddings of an existing index and save each clustering under its own paths:
+
+```bash
+python ./scripts/build_index.py --reuse-index --index-path caltech_index.faiss --umap-dim 2 --n-clusters 100 --max-cluster-size 50 --cluster-meta-path runs/c100/cluster.pkl --umap-model-path runs/c100/umap.pkl
+```
+
+Then pass the same paths when querying:
+
+```bash
+python ./scripts/query_index_tiptoe.py --query-text "a dog" --cluster-meta-path runs/c100/cluster.pkl --umap-model-path runs/c100/umap.pkl
+```
+
+Run the build and the queries from the same directory, because cluster file locations are stored as relative paths.
 
 ### Step 2: Query with Normal (Global) Search
 

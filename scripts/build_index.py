@@ -3,7 +3,7 @@
 import argparse
 import os
 import pickle
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -19,48 +19,18 @@ OUTPUT_FAISS = "faiss/"
 OUTPUT_PKL = "pkl/"
 
 
-def build_index(
+def ensure_parent_dir(path: str) -> None:
+	"""Create the directory that will contain path if it does not exist."""
+	os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+
+
+def extract_image_features(
 	root: str,
-	index_path: str,
-	meta_path: str,
-	subset: Optional[int] = None,
-	batch_size: int = 32,
-	device: str = "cpu",
-	umap_3d: bool = False,
-	umap_path: str = "caltech_umap_3d.npy",
-	umap_dim: Optional[int] = None,
-	n_clusters: Optional[int] = None,
-	max_cluster_size: Optional[int] = None,
-	cluster_meta_path: str = "pkl/caltech_cluster_meta.pkl",
-	umap_model_path: str = "pkl/caltech_umap_model.pkl",
-) -> None:
-	"""
-	Builds a FAISS index from Caltech-101 images using CLIP embeddings.
-
-	Inputs:
-	- root: Root directory for the dataset.
-	- index_path: Path to save the FAISS index.
-	- meta_path: Path to save metadata.
-	- subset: Optional limit on number of images.
-	- batch_size: Batch size for processing.
-	- device: Device for model ('cpu' or 'cuda').
-	- umap_3d: Whether to compute 3D UMAP.
-	- umap_path: Path for 3D UMAP coordinates.
-	- umap_dim: Dimensionality for UMAP clustering.
-	- n_clusters: Number of clusters.
-	- max_cluster_size: If set, split clusters larger than this size into smaller clusters.
-	- cluster_meta_path: Path for cluster metadata.
-	- umap_model_path: Path for UMAP model.
-
-	Outputs:
-	- Saves FAISS index, metadata, and optional UMAP/cluster data.
-
-	Processing:
-	- Loads Caltech-101 dataset.
-	- Extracts CLIP image features.
-	- Optionally applies UMAP and clustering.
-	- Builds and saves FAISS index.
-	"""
+	subset: Optional[int],
+	batch_size: int,
+	device: str,
+) -> Tuple[np.ndarray, List[Dict]]:
+	"""Compute normalized CLIP embeddings and metadata for Caltech-101 images."""
 	print(f"Loading Caltech-101 dataset into {root} (download if needed)")
 	os.makedirs(root, exist_ok=True)
 	# torchvision skips the download when the dataset is already present.
@@ -120,6 +90,61 @@ def build_index(
 			metadata.extend(batch_meta)
 
 	vectors = np.vstack(features_list).astype(np.float32)
+	return vectors, metadata
+
+
+def build_index(
+	root: str,
+	index_path: str,
+	meta_path: str,
+	subset: Optional[int] = None,
+	batch_size: int = 32,
+	device: str = "cpu",
+	umap_3d: bool = False,
+	umap_path: str = "caltech_umap_3d.npy",
+	umap_dim: Optional[int] = None,
+	n_clusters: Optional[int] = None,
+	max_cluster_size: Optional[int] = None,
+	cluster_meta_path: str = "pkl/caltech_cluster_meta.pkl",
+	umap_model_path: str = "pkl/caltech_umap_model.pkl",
+	reuse_index: bool = False,
+) -> None:
+	"""
+	Builds a FAISS index from Caltech-101 images using CLIP embeddings.
+
+	Inputs:
+	- root: Root directory for the dataset.
+	- index_path: Path to save the FAISS index.
+	- meta_path: Path to save metadata.
+	- subset: Optional limit on number of images.
+	- batch_size: Batch size for processing.
+	- device: Device for model ('cpu' or 'cuda').
+	- umap_3d: Whether to compute 3D UMAP.
+	- umap_path: Path for 3D UMAP coordinates.
+	- umap_dim: Dimensionality for UMAP clustering.
+	- n_clusters: Number of clusters.
+	- max_cluster_size: If set, split clusters larger than this size into smaller clusters.
+	- cluster_meta_path: Path for cluster metadata.
+	- umap_model_path: Path for UMAP model.
+	- reuse_index: Cluster the embeddings stored in index_path instead of recomputing them.
+
+	Outputs:
+	- Saves FAISS index, metadata, and optional UMAP/cluster data.
+
+	Processing:
+	- Loads Caltech-101 dataset.
+	- Extracts CLIP image features.
+	- Optionally applies UMAP and clustering.
+	- Builds and saves FAISS index.
+	"""
+	if reuse_index:
+		if not os.path.exists(index_path):
+			raise FileNotFoundError(f"Index file not found: {index_path}")
+		print(f"Reusing embeddings from {index_path}...")
+		index = faiss.read_index(index_path)
+		vectors = index.reconstruct_n(0, index.ntotal)
+	else:
+		vectors, metadata = extract_image_features(root, subset, batch_size, device)
 	dim = vectors.shape[1]
 	print(f"Built embeddings matrix {vectors.shape} (dim={dim})")
 
@@ -127,6 +152,7 @@ def build_index(
 		print("Computing 3D UMAP coordinates...")
 		umapper = UMAP(n_components=3, random_state=42)
 		coords = umapper.fit_transform(vectors)
+		ensure_parent_dir(umap_path)
 		np.save(umap_path, coords)
 		print(f"Saved 3D UMAP coordinates to {umap_path}")
 
@@ -135,6 +161,7 @@ def build_index(
 		print(f"Computing UMAP (n_components={umap_dim}) for clustering...")
 		umapper_full = UMAP(n_components=umap_dim, random_state=42)
 		umap_embeddings = umapper_full.fit_transform(vectors)
+		ensure_parent_dir(umap_model_path)
 		with open(umap_model_path, "wb") as f:
 			pickle.dump(umapper_full, f)
 		print(f"Saved UMAP model to {umap_model_path}")
@@ -206,8 +233,9 @@ def build_index(
 				subvecs = vectors[cid_inds]
 				sub_index = faiss.IndexFlatIP(dim)
 				sub_index.add(subvecs.astype(np.float32))
-				cluster_file = OUTPUT_FAISS + f"{os.path.splitext(index_path)[0]}.cluster{cid}.faiss"
-				os.makedirs(os.path.dirname(cluster_file), exist_ok=True)
+				# Name files after the cluster metadata so clusterings of one index do not collide
+				cluster_file = os.path.join(OUTPUT_FAISS, f"{os.path.splitext(cluster_meta_path)[0]}.cluster{cid}.faiss")
+				ensure_parent_dir(cluster_file)
 				faiss.write_index(sub_index, cluster_file)
 				cluster_index_files[cid] = cluster_file
 
@@ -224,9 +252,14 @@ def build_index(
 		print("Cluster sizes (cluster_id: size):")
 		for cid, inds in sorted(cluster_indices.items()):
 			print(f"  {cid}: {len(inds)}")
+		ensure_parent_dir(cluster_meta_path)
 		with open(cluster_meta_path, "wb") as f:
 			pickle.dump(cluster_meta, f)
 		print(f"Saved cluster metadata to {cluster_meta_path}")
+
+	if reuse_index:
+		print("Done.")
+		return
 
 	print("Creating FAISS IndexFlatIP (inner-product on normalized vectors)...")
 	index = faiss.IndexFlatIP(dim)
@@ -234,6 +267,8 @@ def build_index(
 	print(f"Index contains {index.ntotal} vectors")
 
 	print(f"Saving index to {index_path} and metadata to {meta_path}...")
+	ensure_parent_dir(index_path)
+	ensure_parent_dir(meta_path)
 	faiss.write_index(index, index_path)
 	with open(meta_path, "wb") as f:
 		pickle.dump(metadata, f)
@@ -256,8 +291,18 @@ def main() -> None:
 	parser.add_argument("--max-cluster-size", type=int, default=None, help="Recursively split clusters larger than this")
 	parser.add_argument("--umap-model-path", default="caltech_umap_model.pkl", help="Path for UMAP model")
 	parser.add_argument("--cluster-meta-path", default="caltech_cluster_meta.pkl", help="Path for cluster metadata")
+	parser.add_argument(
+		"--reuse-index",
+		action="store_true",
+		help="Redo only the clustering, using the embeddings already stored in --index-path",
+	)
 
 	args = parser.parse_args()
+	if args.reuse_index:
+		if args.umap_dim is None or not args.n_clusters:
+			parser.error("--reuse-index requires --umap-dim and --n-clusters")
+		if args.subset is not None:
+			parser.error("--subset cannot be combined with --reuse-index")
 
 	build_index(
 		args.root,
@@ -273,6 +318,7 @@ def main() -> None:
 		max_cluster_size=args.max_cluster_size,
 		cluster_meta_path=args.cluster_meta_path,
 		umap_model_path=args.umap_model_path,
+		reuse_index=args.reuse_index,
 	)
 
 
