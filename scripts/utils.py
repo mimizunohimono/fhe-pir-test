@@ -85,6 +85,20 @@ def create_ckks_context(
     ctx.generate_relin_keys()
     return ctx
 
+def create_ckks_context_isita() -> ts.Context:
+    """Recreate the CKKS context used in the ISITA 2026 experiments.
+
+    The coefficient sizes were passed positionally as plain_modulus and ignored, so TenSEAL
+    fell back to its default primes. The prime dropped by the rescale has 44 bits while the
+    scale is 2**45, so decrypted inner products are twice the true value.
+    """
+    ctx = ts.context(ts.SCHEME_TYPE.CKKS, DEFAULT_POLY_MOD_DEGREE, DEFAULT_COEFF_MOD_BIT_SIZES)
+    ctx.global_scale = 2 ** 45
+    ctx.generate_galois_keys()
+    ctx.generate_relin_keys()
+    return ctx
+
+
 def split_and_encrypt_vector(plaintext_vec: List[float], ctx: ts.Context, slots: int = 4096) -> List[ts.ckks_vector]:
     """Split a long vector into chunks and encrypt each chunk separately.
     
@@ -234,3 +248,21 @@ def encrypted_matmul_chunked(enc_vecs: List[ts.ckks_vector], matrix: List[List[f
 
     # return result
 
+
+def encrypted_matmul_chunked_opt(enc_vecs: List[ts.ckks_vector], matrix, slots: int = 4096) -> List[ts.ckks_vector]:
+    """Rotation-reduced version of encrypted_matmul_chunked.
+
+    The slot-wise products of all chunks are added first and the slots are summed once per
+    row, so a row needs log2(slots) rotations instead of len(enc_vecs) * log2(slots).
+    """
+    result = []
+    for row in matrix:
+        acc = None
+        for chunk_idx, enc_chunk in enumerate(enc_vecs):
+            row_chunk = row[chunk_idx * slots : (chunk_idx + 1) * slots]
+            if len(row_chunk) < slots:
+                row_chunk = np.pad(np.asarray(row_chunk, dtype=np.float64), (0, slots - len(row_chunk)))
+            partial = enc_chunk * row_chunk
+            acc = partial if acc is None else acc + partial
+        result.append(acc.sum())
+    return result
