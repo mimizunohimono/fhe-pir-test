@@ -38,7 +38,8 @@ def main() -> None:
     parser.add_argument("--scoring", choices=["radix", "no-radix"], default="radix",
                         help="no-radix: scores summed over the selected clusters")
     parser.add_argument("--rotation-opt", action="store_true", help="Sum slots once per row instead of once per chunk")
-    parser.add_argument("--router", choices=["mean", "normalized-mean"], default="mean")
+    parser.add_argument("--router", choices=["normalized-mean", "mean"], default="normalized-mean",
+                        help="Centroid used in round 1 (mean: as in the ISITA 2026 code)")
     parser.add_argument("--top-cluster", type=int, default=3)
     parser.add_argument("--k", type=int, default=pnns.TOP_K)
     parser.add_argument("--scale-s", type=int, default=128, help="Factor for rounding vectors to integers (radix)")

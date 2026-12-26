@@ -24,17 +24,17 @@ from query_index_radix import embed_text, load_database
 
 COMMON = "8192-s50"
 CONFIGS = {
-    # ISITA code at commit 8239d0d with its CKKS parameters
-    "legacy-original": dict(ckks="legacy", scoring="no-radix", opt=False, original=True),
-    "legacy-fixed": dict(ckks="legacy", scoring="no-radix", opt=False),
-    # 2 x 2 comparison under common CKKS parameters
+    # ISITA code at commit 8239d0d with its CKKS parameters and Mean router
+    "legacy-original": dict(ckks="legacy", scoring="no-radix", opt=False, original=True, router="mean"),
+    "legacy-fixed": dict(ckks="legacy", scoring="no-radix", opt=False, router="mean"),
+    # 2 x 2 comparison under common CKKS parameters, NormalizedMean router
     "no-radix": dict(scoring="no-radix", opt=False),
     "no-radix-opt": dict(scoring="no-radix", opt=True),
     "radix": dict(scoring="radix", opt=False),
     "radix-opt": dict(scoring="radix", opt=True),
     # Other router and baseline
-    "no-radix-opt-normmean": dict(scoring="no-radix", opt=True, router="normalized-mean"),
-    "radix-opt-normmean": dict(scoring="radix", opt=True, router="normalized-mean"),
+    "no-radix-opt-mean": dict(scoring="no-radix", opt=True, router="mean"),
+    "radix-opt-mean": dict(scoring="radix", opt=True, router="mean"),
     "tiptoe": dict(scoring="tiptoe", opt=False),
     "tiptoe-opt": dict(scoring="tiptoe", opt=True),
 }
@@ -68,9 +68,9 @@ class Evaluator:
 
     def tiptoe_cluster(self, n):
         with open(self.args.tiptoe_clusters, encoding="utf-8") as f:
-            return [self.db.cluster_ids.index(json.load(f)[n])]
+            return [self.db.cluster_ids.index(json.load(f)["clusters"][n])]
 
-    def query(self, n, name, scoring, opt, ckks=COMMON, router="mean", original=False, s=None, top_cluster=3,
+    def query(self, n, name, scoring, opt, ckks=COMMON, router="normalized-mean", original=False, s=None, top_cluster=3,
               plain_round1=False):
         q = self.features[n]
         want = set(self.queries[n]["possible_categories"].split(";"))
@@ -163,7 +163,7 @@ def main() -> None:
     parser.add_argument("--cluster-meta-path", default="caltech_cluster_meta.pkl")
     parser.add_argument("--csv-path", default="query/query_text.csv")
     parser.add_argument("--features", default="pkl/query_features.npy", help="Cache of the query embeddings")
-    parser.add_argument("--tiptoe-clusters", default="pkl/tiptoe_clusters.json", help="Cluster id chosen by Tiptoe per query")
+    parser.add_argument("--tiptoe-clusters", default="pkl/tiptoe_clusters.json", help="Output of select_tiptoe_clusters.py")
     parser.add_argument("--scale-s", type=int, default=128)
     parser.add_argument("--top-cluster", type=int, default=3, help="Used by sweep")
     parser.add_argument("--ckks", default=COMMON, choices=list(pnns.CKKS_SETTINGS), help="Used by sweep")

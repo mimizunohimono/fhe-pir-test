@@ -112,7 +112,8 @@ class ClusterDatabase:
         return list(np.pad(matrix, ((0, 0), (0, -matrix.shape[1] % slots))))
 
 
-def select_clusters(ctx, setting: CkksSetting, db: ClusterDatabase, q: np.ndarray, router: str, top_cluster: int):
+def select_clusters(ctx, setting: CkksSetting, db: ClusterDatabase, q: np.ndarray, router: str = "normalized-mean",
+                    top_cluster: int = 3):
     """Round 1: rank clusters by the encrypted inner product with their centroids."""
     t0 = time.perf_counter()
     enc_q = ts.ckks_vector(ctx, q.tolist())

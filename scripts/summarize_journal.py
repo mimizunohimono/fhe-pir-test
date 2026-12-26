@@ -61,7 +61,8 @@ def main() -> None:
 
     print("\nConfusion (both / first only / second only / neither)")
     for a, b in (("radix-opt", "no-radix-opt"), ("radix", "no-radix"), ("radix-opt", "tiptoe-opt"),
-                 ("no-radix-opt", "tiptoe-opt"), ("radix-opt-normmean", "no-radix-opt-normmean")):
+                 ("no-radix-opt", "tiptoe-opt"), ("radix-opt-mean", "no-radix-opt-mean"),
+                 ("radix-opt", "radix-opt-mean")):
         if a in runs and b in runs:
             print(f"- {a} vs {b}: {confusion(runs[a], runs[b])}")
             for x, y in zip(runs[a], runs[b]):
