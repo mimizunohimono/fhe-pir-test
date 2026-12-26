@@ -25,15 +25,15 @@ from query_index_radix import embed_text, load_database
 COMMON = "8192-s50"
 CONFIGS = {
     # ISITA code at commit 8239d0d with its CKKS parameters
-    "isita-original": dict(ckks="isita", scoring="isita", opt=False, original=True),
-    "isita-fixed": dict(ckks="isita", scoring="isita", opt=False),
+    "legacy-original": dict(ckks="legacy", scoring="no-radix", opt=False, original=True),
+    "legacy-fixed": dict(ckks="legacy", scoring="no-radix", opt=False),
     # 2 x 2 comparison under common CKKS parameters
-    "isita": dict(scoring="isita", opt=False),
-    "isita-opt": dict(scoring="isita", opt=True),
+    "no-radix": dict(scoring="no-radix", opt=False),
+    "no-radix-opt": dict(scoring="no-radix", opt=True),
     "radix": dict(scoring="radix", opt=False),
     "radix-opt": dict(scoring="radix", opt=True),
     # Other router and baseline
-    "isita-opt-normmean": dict(scoring="isita", opt=True, router="normalized-mean"),
+    "no-radix-opt-normmean": dict(scoring="no-radix", opt=True, router="normalized-mean"),
     "radix-opt-normmean": dict(scoring="radix", opt=True, router="normalized-mean"),
     "tiptoe": dict(scoring="tiptoe", opt=False),
     "tiptoe-opt": dict(scoring="tiptoe", opt=True),
@@ -90,7 +90,7 @@ class Evaluator:
             query, weights = radix.round_vectors(q, s), radix.radix_weights(beta, len(selected))
         else:
             s = None
-        rows = self.server_rows(setting.slots, s, ckks == "isita")
+        rows = self.server_rows(setting.slots, s, ckks == "legacy")
         mask = pnns.build_mask(self.db, query, selected, weights, setting.slots)
         values, round2, (enc_q, enc_r) = pnns.score_rows(ctx, setting, rows, mask, opt)
         times.update(round2)
@@ -107,7 +107,7 @@ class Evaluator:
             candidates = top5 = [(int(self.db.members[selected[0]][j]), float(values[j])) for j in order]
         else:
             try:
-                candidates = pnns.isita_candidates(self.db, selected, values, original)
+                candidates = pnns.aggregated_candidates(self.db, selected, values, original)
                 top5 = pnns.rerank(self.db, q, [i for i, _ in candidates])
             except IndexError:
                 candidates, rec["error"] = [], "IndexError"

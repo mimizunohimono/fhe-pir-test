@@ -1,4 +1,4 @@
-"""Query the index with the two-round protocol using aggregated (ISITA) or radix-packed scores."""
+"""Query the index with the two-round protocol using radix-packed or aggregated scores."""
 
 import argparse
 import pickle
@@ -35,7 +35,8 @@ def main() -> None:
     parser.add_argument("--index-path", default="caltech_index.faiss")
     parser.add_argument("--meta-path", default="caltech_meta.pkl")
     parser.add_argument("--cluster-meta-path", default="caltech_cluster_meta.pkl")
-    parser.add_argument("--scoring", choices=["radix", "isita"], default="radix", help="isita: aggregated scores")
+    parser.add_argument("--scoring", choices=["radix", "no-radix"], default="radix",
+                        help="no-radix: scores summed over the selected clusters")
     parser.add_argument("--rotation-opt", action="store_true", help="Sum slots once per row instead of once per chunk")
     parser.add_argument("--router", choices=["mean", "normalized-mean"], default="mean")
     parser.add_argument("--top-cluster", type=int, default=3)
@@ -69,7 +70,7 @@ def main() -> None:
         scores = pnns.radix_scores(values, beta, len(selected))
         results = pnns.radix_candidates(db, selected, scores, args.scale_s, args.k)
     else:
-        results = pnns.rerank(db, q, [i for i, _ in pnns.isita_candidates(db, selected, values)], args.k)
+        results = pnns.rerank(db, q, [i for i, _ in pnns.aggregated_candidates(db, selected, values)], args.k)
 
     print(f"Clusters: {[db.cluster_ids[i] for i in selected]}")
     print("Times (s): " + ", ".join(f"{name}={t:.3f}" for name, t in times.items()))

@@ -80,8 +80,8 @@ class EncryptedScores(unittest.TestCase):
         self.assertLess(np.abs(a - truth).max(), 1e-3)
         self.assertLess(np.abs(b - truth).max(), 1e-3)
 
-    def test_isita_context_doubles_scores(self):
-        setting = pnns.ckks_setting("isita")
+    def test_legacy_context_doubles_scores(self):
+        setting = pnns.ckks_setting("legacy")
         e = pnns.ts.ckks_vector(setting.context(), self.q.tolist()).dot(self.q)
         self.assertAlmostEqual(e.decrypt()[0], 2.0, places=3)
 

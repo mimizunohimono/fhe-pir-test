@@ -85,7 +85,7 @@ def create_ckks_context(
     ctx.generate_relin_keys()
     return ctx
 
-def create_ckks_context_isita() -> ts.Context:
+def create_ckks_context_legacy() -> ts.Context:
     """Recreate the CKKS context used in the ISITA 2026 experiments.
 
     The coefficient sizes were passed positionally as plain_modulus and ignored, so TenSEAL

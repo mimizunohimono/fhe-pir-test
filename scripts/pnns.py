@@ -1,6 +1,6 @@
 """Two-round private nearest neighbor search shared by the CLI and the evaluation.
 
-scoring="isita" returns one aggregated score per intra-cluster index (ISITA 2026).
+scoring="no-radix" returns one aggregated score per intra-cluster index (ISITA 2026).
 scoring="radix" recovers the individual score of every selected cluster (radix packing).
 """
 
@@ -11,7 +11,7 @@ import numpy as np
 import tenseal as ts
 
 import radix
-from utils import create_ckks_context_isita, encrypted_matmul_chunked, encrypted_matmul_chunked_opt
+from utils import create_ckks_context_legacy, encrypted_matmul_chunked, encrypted_matmul_chunked_opt
 
 TOP_K = 5
 TOP_L = 5
@@ -69,7 +69,7 @@ class CkksSetting:
 
     def context(self) -> ts.Context:
         if self.bit_sizes is None:
-            return create_ckks_context_isita()
+            return create_ckks_context_legacy()
         ctx = ts.context(ts.SCHEME_TYPE.CKKS, self.poly_mod_degree, coeff_mod_bit_sizes=self.bit_sizes)
         ctx.global_scale = 2 ** self.scale_bits
         ctx.generate_galois_keys()
@@ -77,7 +77,7 @@ class CkksSetting:
 
 
 CKKS_SETTINGS = {
-    "isita": ("isita", 8192, None, 45),
+    "legacy": ("legacy", 8192, None, 45),
     "8192": ("8192", 8192, [60, 40, 40, 60], 40),
     "8192-s50": ("8192-s50", 8192, [55, 50, 50, 60], 50),  # 215 bits, below the 218-bit limit for 128-bit security
     "16384": ("16384", 16384, [60, 50, 50, 60], 50),
@@ -148,7 +148,7 @@ def score_rows(ctx, setting: CkksSetting, rows: List[np.ndarray], mask: np.ndarr
     return values, {"r2_encrypt": t1 - t0, "r2_server": t2 - t1, "r2_decrypt": t3 - t2}, (enc_vecs, enc_rows)
 
 
-def isita_candidates(db: ClusterDatabase, selected: List[int], values: np.ndarray, original: bool = False):
+def aggregated_candidates(db: ClusterDatabase, selected: List[int], values: np.ndarray, original: bool = False):
     """Members of the TOP_L best rows, with the aggregated score.
 
     original=True reproduces commit 8239d0d: only the rows of the last selected cluster are

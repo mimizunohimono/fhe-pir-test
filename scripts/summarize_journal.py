@@ -60,8 +60,8 @@ def main() -> None:
               f"{np.mean([x['ideal_overlap'] for x in r]):.2f} | {cos:.4f} | {max(x['max_error'] for x in r):.2e} | {fail} |")
 
     print("\nConfusion (both / first only / second only / neither)")
-    for a, b in (("radix-opt", "isita-opt"), ("radix", "isita"), ("radix-opt", "tiptoe-opt"),
-                 ("isita-opt", "tiptoe-opt"), ("radix-opt-normmean", "isita-opt-normmean")):
+    for a, b in (("radix-opt", "no-radix-opt"), ("radix", "no-radix"), ("radix-opt", "tiptoe-opt"),
+                 ("no-radix-opt", "tiptoe-opt"), ("radix-opt-normmean", "no-radix-opt-normmean")):
         if a in runs and b in runs:
             print(f"- {a} vs {b}: {confusion(runs[a], runs[b])}")
             for x, y in zip(runs[a], runs[b]):
