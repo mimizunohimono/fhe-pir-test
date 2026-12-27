@@ -6,7 +6,7 @@ This workspace contains an example demonstrating FAISS index search with image e
 
 The project provides scripts for:
 - Building a FAISS index from Caltech-101 images using CLIP embeddings
-- Querying the index with three different search strategies (normal, Tiptoe, average)
+- Querying the index with four different search strategies (normal, Tiptoe, average, radix)
 - Performing batch text queries from a CSV file
 - Supporting both plaintext and encrypted queries using TenSEAL
 
@@ -16,6 +16,8 @@ The project provides scripts for:
 - `scripts/query_index_normal.py` - Query index with global (non-clustered) search
 - `scripts/query_index_tiptoe.py` - Query index with Tiptoe cluster-based search
 - `scripts/query_index_average.py` - Query index with average cluster search
+- `scripts/query_index_radix.py` - Query index with encrypted two-round cluster search using radix packing
+- `scripts/pnns.py`, `scripts/radix.py` - Two-round search and radix packing functions used by `query_index_radix.py`
 - `scripts/query_text_batch.py` - Batch query runner for CSV input
 - `scripts/utils.py` - Utility functions for CLIP model loading and data processing
 - `requirements.txt` - Python dependencies
@@ -44,8 +46,8 @@ python ./scripts/build_index.py --root . --index-path caltech_index.faiss --meta
 - `--subset NUM` - Limit to NUM images for quick testing (default: full dataset)
 - `--device cuda` - Use GPU if available
 - `--umap-3d` - Compute 3D UMAP coordinates
-- `--umap-dim NUM` - UMAP dimensionality used for clustering (required for Steps 3-5)
-- `--n-clusters NUM` - Number of clusters (required for Steps 3-5; use a small value such as 5 with `--subset 200`)
+- `--umap-dim NUM` - UMAP dimensionality used for clustering (required for Steps 3-6)
+- `--n-clusters NUM` - Number of clusters (required for Steps 3-6; use a small value such as 5 with `--subset 200`)
 - `--max-cluster-size NUM` - Split clusters larger than this
 - `--cluster-meta-path PATH` - Where to save cluster metadata (default: caltech_cluster_meta.pkl)
 - `--umap-model-path PATH` - Where to save the UMAP model (default: caltech_umap_model.pkl)
@@ -131,7 +133,33 @@ python ./scripts/query_index_average.py --query-text "a dog" --k 5 --encrypt-que
 
 **Options:** (same as normal search, plus cluster-related options)
 
-### Step 5: Batch Query from CSV
+### Step 5: Query with Radix-Packed Cluster Search
+
+Query using a two-round search. Round 1 selects the clusters whose centroids are closest to the query, and round 2 scores the images in those clusters. Radix packing returns the scores of all selected clusters in one value per row, and the individual scores are recovered after decryption:
+
+```bash
+python ./scripts/query_index_radix.py --query-text "a dog" --k 5 --rotation-opt
+```
+
+The query is always encrypted, so there is no `--encrypt-query` option. Only text queries are supported, and everything runs on the CPU. `--rotation-opt` is off by default, but it makes round 2 much faster without changing the results.
+
+**Options:**
+- `--query-text TEXT` - Text query string (required)
+- `--k NUM` - Number of top results (default: 5)
+- `--rotation-opt` - Use fewer rotations in round 2
+- `--scoring {radix,no-radix}` - `radix` recovers individual scores; `no-radix` returns scores summed over the selected clusters and reranks the candidates in plaintext (default: radix)
+- `--router {normalized-mean,mean}` - Centroid used to select clusters (default: normalized-mean)
+- `--top-cluster NUM` - Number of clusters to select (default: 3)
+- `--scale-s NUM` - Factor for rounding vectors to integers, radix only (default: 128)
+- `--beta NUM` - Radix (default: chosen from `--scale-s`)
+- `--ckks {legacy,8192,8192-s50,16384}` - CKKS parameters (default: 8192-s50)
+- `--index-path PATH`, `--meta-path PATH`, `--cluster-meta-path PATH` - Index, metadata and cluster metadata to query
+
+Keep the default `--ckks` when using radix packing. With `--ckks 8192`, the scores of 3 clusters are not recovered correctly for `--scale-s` 64 or larger.
+
+Round 2 takes time in proportion to the size of the largest cluster, so build the clusters with `--max-cluster-size` (e.g. 50, as in Step 1).
+
+### Step 6: Batch Query from CSV
 
 Run multiple queries from `query_text.csv` with optional encryption:
 
@@ -153,14 +181,22 @@ python ./scripts/query_text_batch.py --encrypt-query
 python ./scripts/query_text_batch.py --cmd query_index_normal.py
 ```
 
+**Using radix-packed search:**
+
+```bash
+python ./scripts/query_text_batch.py --cmd query_index_radix.py
+```
+
+Do not add `--encrypt-query` here, because `query_index_radix.py` always encrypts the query. The batch runner does not pass `--rotation-opt`, so each query takes longer than in Step 5.
+
 **Options:**
 - `--csv-path PATH` - Path to CSV file (default: query/query_text.csv)
 - `--cmd SCRIPT` - Query script to use (default: query_index_tiptoe.py)
-- `--encrypt-query` - Add encryption to all queries
+- `--encrypt-query` - Add encryption to all queries (not for `query_index_radix.py`)
 - `--k NUM` - Number of top results (default: 5)
 - `--output-json PATH` - Save results as JSON (optional)
 - `--index-path PATH`, `--meta-path PATH` - Index and metadata to query
-- `--cluster-meta-path PATH` - Cluster metadata to use (Tiptoe and average only)
+- `--cluster-meta-path PATH` - Cluster metadata to use (not for normal search)
 - `--umap-model-path PATH` - UMAP model to use (Tiptoe only)
 
 ## Notes
