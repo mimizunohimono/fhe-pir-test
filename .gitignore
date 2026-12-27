@@ -4,6 +4,8 @@ logs/*
 pkl/*
 query/*
 query_images/*
+results/*
+runs/*
 *.pkl
 *.faiss
 scripts/__pycache__/*
@@ -13,3 +15,5 @@ trash/*
 *.jpeg
 *.log
 *.txt
+*.pyc
+REPORT_journal_ext.md
