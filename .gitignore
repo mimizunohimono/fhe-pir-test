@@ -16,3 +16,4 @@ trash/*
 *.log
 *.txt
 *.pyc
+REPORT_journal_ext.md
